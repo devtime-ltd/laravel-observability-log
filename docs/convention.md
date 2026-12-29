@@ -1,10 +1,10 @@
 # Telemetry convention
 
-Version 0.1, shipped with `laravel-observability-log` 0.8.0.
+Version 0.2, shipped with `laravel-observability-log` 0.9.0.
 
 What an application writes about itself, how the lines are named and joined, and what they may carry. The package implements it for Laravel; an application in another language can follow the same rules and land in the same store beside it.
 
-**Against OpenTelemetry.** The convention is converging on OpenTelemetry's log format. It already takes its ids from W3C Trace Context and its field names from OpenTelemetry's semantic conventions. It does not yet take OpenTelemetry's log record layout or its wire format, OTLP, so these lines are not OpenTelemetry data and an OpenTelemetry backend cannot ingest them as written. An application in a language with a workable OpenTelemetry SDK can use that directly and meet this convention through the names in section 5.
+**Against OpenTelemetry.** The package emits OpenTelemetry log records using the semantic conventions' names; it is not an OpenTelemetry SDK and emits no spans or metrics. Section 8 gives the mapping from a line to a record. Lines may also be written to any other log channel under the same names, in that channel's own format. An application in a language with a workable OpenTelemetry SDK can use that directly and meet this convention through the names in section 5 and the mapping in section 8.
 
 ## 1. One line per unit of work
 
@@ -18,7 +18,7 @@ The system stream is made of wide lines: one structured entry for each unit of w
 | `schedule.task` | A scheduled task |
 | `http.outgoing` | A call to another service |
 
-Point lines record something that happened inside a unit: `error.exception`, `job.queued`, `client.error`, `client.vital`, `client.event`, `client.pageview`, `scheduler.heartbeat`, `queue.heartbeat`, and an application's own lines.
+Point lines record something that happened inside a unit: `error.exception`, `job.queued`, `client.error`, `client.vital`, `client.action`, `client.pageview`, `scheduler.heartbeat`, `queue.heartbeat`, and an application's own lines.
 
 ## 2. Names
 
@@ -57,21 +57,28 @@ A `session_id` is made up for the lines alone. The id a web framework uses to re
 
 ## 5. Field names
 
-OpenTelemetry semantic convention names wherever one exists, as flat dotted keys.
+OpenTelemetry semantic convention names wherever this convention adopts one, as flat dotted keys.
 
 | Meaning | Field |
 |---|---|
 | Request method, response status | `http.request.method`, `http.response.status_code` |
 | Matched route template, never the address asked for | `http.route` |
-| Full URL, scheme, path, query | `url.full`, `url.scheme`, `url.path`, `url.query` |
+| Full URL, scheme, path, query, of the request or of the page a browser line came from | `url.full`, `url.scheme`, `url.path`, `url.query` |
 | Host served or called | `server.address` |
 | Response body size | `http.response.body.size` |
 | Client address, user agent | `client.address`, `user_agent.original` |
+| Signed-in user | `user.id` |
 | Exception class, message, stack | `exception.type`, `exception.message`, `exception.stacktrace` |
 | Source file and line | `code.file.path`, `code.line.number` |
 | Service identity | `service.name`, `service.version`, `deployment.environment.name` |
 
-`duration_ms`, `session_id`, `pseudonym_id` and the job, command, schedule and client fields have no stable convention name and keep their own. The package's older names (`method`, `status`, `route`) remain its default for applications that already query them; new applications set `naming` to `otel`.
+Two of these, `user.id` and `http.response.body.size`, are marked Development by OpenTelemetry and may change. The others were Stable when this version was written.
+
+`duration_ms`, `session_id`, `pseudonym_id` and the job, command and schedule fields have no stable convention name and keep their own. Nor has an exception's code: PHP's `getCode()` is `php.exception.code`.
+
+A browser line (`client.error`, `client.vital`, `client.action`, `client.pageview`) writes the page's address and the visitor's as a request line does: `url.full`, `url.path`, `user_agent.original` and `client.address`. A browser error writes its message, class and stack as a server exception does: `exception.message`, `exception.type` and `exception.stacktrace`, so the line's name is what tells the two apart. Its other fields keep their own names. `host` is the host in the page's address, not the server that wrote the line, so it is not `server.address`.
+
+The package writes the names above when its `naming` setting is left unset. Its older names (`method`, `status`, `route`) remain available to applications that already query them, by setting `naming` to `legacy`.
 
 ## 6. What a line may carry
 
@@ -87,13 +94,13 @@ Two presets:
 | IP address, user agent | Allowed (mask the IP) | Never |
 | Exception | Class, message, stack | Class, file, line, stack |
 | SQL of slow queries | Allowed | Never |
-| Browser lines | Host, referrer, error message | Host, error type, stack |
+| Browser lines | Host, referrer, error message | Host, error type, stack frames with file names only |
 
-On top of either, an application names what must never appear: field names, and patterns no value may match. A field name may be denied on every line or on one kind of line. A query string parameter that carries a secret keeps its name and has its value replaced with `[redacted]`.
+On top of either, an application names what must never appear: field names, and patterns no value may match. A field name may be denied on every line or on one kind of line. A name that points at a person or holds an address or a message (`user.id`, `client.address`, `user_agent.original`, `url.full`, `url.path`, `url.query`, `exception.message`) is denied on every line and at any depth, under its older name as well. An older name that is an ordinary word (`status`, `class`, `host`, `line`) is covered by the OpenTelemetry name only on the lines that rename it. A query string parameter that carries a secret keeps its name and has its value replaced with `[redacted]`.
 
 ### Exceptions
 
-- A failed query's message is written with its placeholders, never its bound values. The database driver's own part of the message can still quote a value.
+- A failed query's message is written with its placeholders in the place of its values, or with only the values of columns the application allows. The same holds for a value the database quotes in its own part of the message.
 - A stack carries no argument values by default, and never under the strict preset. Where an application turns them on, long values are cut, objects are shown as their class, and an argument the code marks as sensitive is written as `[redacted]`.
 - `fingerprint`, when present, is 16 lowercase hex characters that group the same failure. It comes from the exception class, the file relative to the application's root and the function, and never from a line number.
 
@@ -103,7 +110,29 @@ An alert is a line with a registered name. Each name lists the fields it may car
 
 A heartbeat line each minute (`scheduler.heartbeat`, and `queue.heartbeat` with `wait_ms`) lets a no-data monitor notice a stopped scheduler, a stopped worker, or lines no longer arriving.
 
-## 8. What is not here
+## 8. As an OpenTelemetry log record
+
+An exported line is one log record. The package sends it over HTTP as JSON; the mapping is the same in any encoding.
+
+| Part of the record | From the line |
+|---|---|
+| `timeUnixNano`, `observedTimeUnixNano` | When the line was written, the same value in both |
+| `severityNumber`, `severityText` | Its level: `DEBUG` 5, `INFO` 9, `NOTICE` 10, `WARNING` 13, `ERROR` 17, `CRITICAL` 18, `ALERT` 19, `EMERGENCY` 21 |
+| `eventName` | Its name, when it has the form in section 2 with at least two segments and is at most 256 characters. Free text is never put here |
+| `body` | Its name or message, as a string, always |
+| `traceId`, `spanId` | `trace_id` and `span_id`, when they have the form in section 3, and `spanId` only beside a `traceId`. An id in any other form stays an attribute |
+| `flags` | 1 when `traceId` is set |
+| Resource attributes | `service.name`, `service.version`, `deployment.environment.name`, `service.instance.id`, `service.namespace` |
+| Attributes | Every other field, under its own name, including `parent_span_id` and `started_at` |
+
+- A field moved to the record or the resource is not repeated as an attribute, and a null field is left out.
+- Values keep their types. `user.id` is always a string.
+- `service.name` is always sent, unless the application denies it. An application that has not set one sends `unknown_service:` and its runtime (`unknown_service:php`).
+- `service.instance.id` is a version 5 UUID of the host name in the namespace `4d63009a-8d0f-11ee-aad7-4c796ed8e320`, unless the application sets its own.
+- The schema address on the resource and the scope is `https://opentelemetry.io/schemas/1.43.0`.
+- The rules in section 6 are applied before a record is made, and what an application denies is kept out of the resource as well.
+
+## 9. What is not here
 
 This convention calls its own output **lines** and **alerts**. It keeps the word "event" for an application's own records of what happened to a person or a group, which it does not hold.
 

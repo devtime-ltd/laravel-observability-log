@@ -1,10 +1,10 @@
 # Laravel Observability Log
 
-A set of sensors that emit structured entries through Laravel log channels. Whatever log driver you use (stack, Axiom, Better Stack, Papertrail, stderr) doubles as your observability pipeline.
+A set of sensors that emit structured entries through Laravel log channels. Whatever log driver you use (stack, Axiom, Better Stack, Papertrail, stderr) doubles as your observability pipeline, and the package's own [`observability-log` driver](#export) sends the entries as OpenTelemetry log records.
 
 Ships seven sensors today (`RequestSensor`, `ExceptionSensor`, `JobSensor`, `CommandSensor`, `ScheduledTaskSensor`, `OutgoingHttpSensor`, `ClientSensor`), with more on the [roadmap](#roadmap).
 
-On top of the sensors, each off until switched on: [trace context](#trace-context) made by the package, a [field list](#field-list) that pins what an entry may carry, [OpenTelemetry names](#opentelemetry-names), and [your own lines and alerts](#your-own-lines-and-alerts) through the same pipeline. The conventions behind them are written down in [docs/convention.md](docs/convention.md).
+Fields that have an [OpenTelemetry name](#opentelemetry-names) are written under it by default. On top of the sensors, each off until switched on: [trace context](#trace-context) made by the package, a [field list](#field-list) that pins what an entry may carry, and [your own lines and alerts](#your-own-lines-and-alerts) through the same pipeline. The conventions behind them are written down in [docs/convention.md](docs/convention.md).
 
 ## Design philosophy
 
@@ -93,32 +93,35 @@ return [
 
 ### Logged fields
 
-| Field                | Description                                                          |
-| -------------------- | -------------------------------------------------------------------- |
-| `method`             | HTTP method                                                          |
-| `url`                | Full URL                                                             |
-| `scheme`             | `http` or `https`                                                    |
-| `host`               | Host header value                                                    |
-| `path`               | Request path                                                         |
-| `query_string`       | Raw query string without the leading `?`, omitted when empty         |
-| `route`              | Named route (if any)                                                 |
-| `route_params`       | Route parameters (raw values, pre-binding)                           |
-| `action`             | Controller action or closure marker, omitted when unavailable        |
-| `status`             | Response status code                                                 |
-| `content_type`       | Response Content-Type                                                |
-| `response_size`      | Response body size in bytes                                          |
-| `redirect_to`        | `Location` header on redirect responses (see [Redirect target](#redirect-target)) |
-| `user_id`            | Authenticated user ID (null if guest)                                |
-| `ip`                 | Client IP (resolution and masking, see [below](#ip-resolution-and-obfuscation)) |
-| `user_agent`         | User-Agent header value                                              |
-| `referer`            | Referer header value                                                 |
-| `duration_ms`        | Total request time in milliseconds                                   |
-| `memory_peak_mb`     | Peak memory usage                                                    |
-| `db_query_count`     | Number of database queries                                           |
-| `db_query_total_ms`  | Total time spent in database queries                                 |
-| `db_slow_queries`    | Queries exceeding the slow query threshold                           |
-| `headers`            | Full header map when capture is enabled (see [Header capture](#header-capture)) |
-| `trace_id`           | Correlation id when resolvable (see [Trace ID](#trace-id))           |
+Fields are written under the names in the first column. The older names are written instead when `naming` is `legacy`; see [OpenTelemetry names](#opentelemetry-names).
+
+| Field                       | Older name      | Description                                                            |
+| --------------------------- | --------------- | ---------------------------------------------------------------------- |
+| `http.request.method`       | `method`        | HTTP method                                                            |
+| `url.full`                  | `url`           | Full URL                                                               |
+| `url.scheme`                | `scheme`        | `http` or `https`                                                      |
+| `server.address`            | `host`          | Host header value                                                      |
+| `url.path`                  | `path`          | Request path, with its leading slash (the older field has none)        |
+| `url.query`                 | `query_string`  | Raw query string without the leading `?`, omitted when empty           |
+| `laravel.route.name`        | `route`         | Named route (if any)                                                   |
+| `http.route`                | `route_pattern` | URI template of the matched route (`/users/{user}`), null for a fallback route. The older field is written only with [`fields.enforce`](#field-list) on |
+| `route_params`              |                 | Route parameters (raw values, pre-binding)                             |
+| `action`                    |                 | Controller action or closure marker, omitted when unavailable          |
+| `http.response.status_code` | `status`        | Response status code                                                   |
+| `content_type`              |                 | Response Content-Type                                                  |
+| `http.response.body.size`   | `response_size` | Response body size in bytes                                            |
+| `redirect_to`               |                 | `Location` header on redirect responses (see [Redirect target](#redirect-target)) |
+| `user.id`                   | `user_id`       | Authenticated user ID (null if guest)                                  |
+| `client.address`            | `ip`            | Client IP (resolution and masking, see [below](#ip-resolution-and-obfuscation)) |
+| `user_agent.original`       | `user_agent`    | User-Agent header value                                                |
+| `referer`                   |                 | Referer header value                                                   |
+| `duration_ms`               |                 | Total request time in milliseconds                                     |
+| `memory_peak_mb`            |                 | Peak memory usage                                                      |
+| `db_query_count`            |                 | Number of database queries                                             |
+| `db_query_total_ms`         |                 | Total time spent in database queries                                   |
+| `db_slow_queries`           |                 | Queries exceeding the slow query threshold                             |
+| `headers`                   |                 | Full header map when capture is enabled (see [Header capture](#header-capture)) |
+| `trace_id`                  |                 | Correlation id when resolvable (see [Trace ID](#trace-id))             |
 
 ### Options
 
@@ -163,7 +166,7 @@ use DevtimeLtd\LaravelObservabilityLog\ObfuscateIp;
 
 Signature: `fn (?string $ip, ?Illuminate\Http\Request $request = null): ?string`. The request is passed for route-aware masking; one-arg callables like `fn (?string $ip) => 'redacted'` work too. Use the static-method forms listed in the [config:cache callout](#shared-defaults) to stay cache-safe.
 
-`obfuscate_ip` is fail-closed: a `null`/non-string return or a throw collapses the logged `ip` field to `null` rather than the unmasked value. The reasoning is that a misconfigured obfuscator should not silently leak the IP it was meant to hide. If you want the raw IP, leave `obfuscate_ip` unset.
+`obfuscate_ip` is fail-closed: a `null`/non-string return or a throw collapses the logged `client.address` field (`ip` under the older names) to `null` rather than the unmasked value. The reasoning is that a misconfigured obfuscator should not silently leak the IP it was meant to hide. If you want the raw IP, leave `obfuscate_ip` unset.
 
 ### Redirect target
 
@@ -181,6 +184,8 @@ When the response is a redirect (`Response::isRedirect()`: 201/301/302/303/307/3
 ### Customising the entry
 
 `RequestSensor::extend/using/message` are static, set them in `AppServiceProvider::boot()`. `using()` replaces the default entry, `extend()` runs after it (so they compose). Pass `null` to revert any of them to the config default.
+
+Hooks on every sensor always see and return the older names (`method`, `status`, `route`), whatever `naming` is set to. The rename happens after them, so the examples in this README use the older names.
 
 ```php
 use DevtimeLtd\LaravelObservabilityLog\RequestSensor;
@@ -211,31 +216,31 @@ RequestSensor::message(fn ($request, $response) => $request->is('api/*') ? 'api.
 
 `ExceptionSensor` hooks Laravel's exception reporter (`$handler->reportable(...)`) and emits a structured entry for every unhandled exception that Laravel would normally report. Registration is automatic through the service provider.
 
-> **PII note:** `message` and each entry in `previous[]` is logged verbatim. Some exceptions embed user data (e.g. `PDOException` on a `UNIQUE` constraint may contain `Duplicate entry 'alice@example.com' for key 'users_email'`). Strip or hash via `ExceptionSensor::extend()` if needed.
+> **PII note:** `exception.message` (`message` under the older names) and each entry in `previous[]` is logged verbatim. Some exceptions embed user data (e.g. `PDOException` on a `UNIQUE` constraint may contain `Duplicate entry 'alice@example.com' for key 'users_email'`). Strip or hash via `ExceptionSensor::extend()` if needed.
 
 ### Logged fields
 
-| Field       | Description                                                      |
-| ----------- | ---------------------------------------------------------------- |
-| `class`     | Fully-qualified exception class                                  |
-| `message`   | Exception message                                                |
-| `file`      | File where the exception was thrown                              |
-| `line`      | Line number in that file                                         |
-| `code`      | Exception code                                                   |
-| `trace`     | Stack trace (see [Trace format](#trace-format))                  |
-| `previous`  | Up to 3 previous exceptions as `[class, message]`, when present  |
-| `method`    | HTTP method, when a request is bound                             |
-| `url`       | Full URL, when a request is bound                                |
-| `route`     | Named route, when a request is bound                             |
-| `user_id`   | Authenticated user ID, when a request is bound                   |
-| `ip`        | Client IP, when a request is bound                               |
-| `command`   | CLI command name, when running in console                        |
-| `headers`   | Full header map when header capture is enabled                   |
-| `trace_id`  | Correlation id when resolvable                                   |
+| Field                    | Older name | Description                                                     |
+| ------------------------ | ---------- | --------------------------------------------------------------- |
+| `exception.type`         | `class`    | Fully-qualified exception class                                 |
+| `exception.message`      | `message`  | Exception message                                               |
+| `code.file.path`         | `file`     | File where the exception was thrown                             |
+| `code.line.number`       | `line`     | Line number in that file                                        |
+| `php.exception.code`     | `code`     | Exception code                                                  |
+| `exception.stacktrace`   | `trace`    | Stack trace (see [Trace format](#trace-format))                 |
+| `previous`               |            | Up to 3 previous exceptions as `[class, message]`, when present |
+| `http.request.method`    | `method`   | HTTP method, when a request is bound                            |
+| `url.full`               | `url`      | Full URL, when a request is bound                               |
+| `laravel.route.name`     | `route`    | Named route, when a request is bound                            |
+| `user.id`                | `user_id`  | Authenticated user ID, when a request is bound                  |
+| `client.address`         | `ip`       | Client IP, when a request is bound                              |
+| `command`                |            | CLI command name, when running in console                       |
+| `headers`                |            | Full header map when header capture is enabled                  |
+| `trace_id`               |            | Correlation id when resolvable                                  |
 
 ### Trace format
 
-By default `trace` is a multi-line string in the form of `getTraceAsString()`, built without arguments: every frame present, never an argument value, whatever `zend.exception_ignore_args` is set to.
+By default the stack is a multi-line string in `exception.stacktrace` (`trace` under the older names), in the form of `getTraceAsString()` and built without arguments: every frame present, never an argument value, whatever `zend.exception_ignore_args` is set to. With `trace_args` on it is a structured array instead, and the field is `trace` under either naming.
 
 Config controls:
 
@@ -280,18 +285,55 @@ Set `exceptions.fingerprint` to add a `fingerprint` field for grouping: 16 lower
 
 ### Query bindings
 
-A failed query's exception message holds the bound values, so a name or an email address being saved reaches `message`. Laravel 12 always does this; Laravel 13 does unless the connection sets `mask_bindings_in_exception_messages`, where the installed release has that option. Set `exceptions.mask_query_bindings` to write the message with the placeholders left in:
+A failed query's exception message holds the bound values, so a name or an email address being saved reaches `exception.message`. Laravel 12 always does this; Laravel 13 does unless the connection sets `mask_bindings_in_exception_messages`, where the installed release has that option. `exceptions.query_bindings` decides what is written:
 
-```text
-SQLSTATE[HY000]: ... (Connection: mysql, ..., SQL: insert into members (name, email) values (?, ?))
+- **`mask`** writes a placeholder for every value.
+- **`show`** writes the message as Laravel wrote it.
+- **`named`** writes a value unless its column is banned or cannot be told from the query, or an equal value was left out elsewhere in the message. The values are read from the exception, so the connection's own masking does not hide them.
+
+Unset, it is `mask` while `fields.enforce` is on, and otherwise what the older `exceptions.mask_query_bindings` says: `true` is `mask` and `false`, the default, is `show`. A value set here is kept to whether or not `fields.enforce` is on, and one the package does not know counts as `mask`.
+
+```php
+'exceptions' => [
+    'query_bindings' => 'named',
+    'query_bindings_safe' => [
+        'orders' => '*',
+        'users' => ['id', 'status', 'created_at'],
+    ],
+    'query_bindings_never' => ['email', 'users.name'],
+],
 ```
 
-It is always on while `fields.enforce` is on. The same setting covers `exception.message` on `job.attempt` and `schedule.task`, for a query that fails inside a job or a scheduled task. It covers exceptions in `previous`, and an exception that repeats the query's message, as Laravel's deadlock and view exceptions do.
+```text
+SQLSTATE[HY000]: ... (Connection: mysql, ..., SQL: insert into users (status, email) values ('new', ?))
+```
 
-It cannot remove everything:
+- **`query_bindings_safe`** maps a table to `*`, for every column, or to a list of its columns. When it is not empty, a value is shown only when its column is safe, so a table that is not listed shows none. The keys are table names, with or without the connection's prefix, and not model classes. A plain entry beside them is a column name that is safe in every table, or `table.column`. An asterisk stands for every table as well: `'*' => ['id']` and `*.id` are the plain name `id`, and `'*' => '*'` and `*.*` make every column of every table safe; a lone `*` counts for nothing here. A table whose name is only digits is written as `2024.*` or `2024.column`, because PHP turns such a key into a number.
+- **`query_bindings_never`** bans a column in every table (`email`) or in one (`users.name`). It takes the same forms, so `'users' => '*'` or `users.*` bans a whole table and `'users' => ['email']` some of its columns, and a table is named with or without the connection's prefix here too. `'*' => ['email']` and `*.email` are the plain name `email`, and `'*' => '*'`, `*.*` and a lone `*` ban everything, which is `mask`. It wins over the safe list.
+- Names ignore case and read `-` as `_`, and a schema or database in front of a table is ignored.
+- Where the table cannot be told (a column with no table in a join or a subquery, a derived table, an alias the query does not explain), a ban for any table applies and only a plain column name can make a value safe.
+- An expression counts as every column in it: `concat_ws(' ', first_name, last_name) like ?` is banned if either is, and safe only if both are. A JSON path counts as its column, and is banned by any of its keys, as is a subscript such as `data['email']`.
+- A value given to or compared with a function the package does not know is left out. It knows the common ones for text, dates, numbers, full text and JSON, with or without a schema in front of the name.
+- A JSON object or list is left out when a key in it is banned, at any depth. A value given to a function that builds JSON is shown only when the key it goes with can be read and is allowed. A key or path in the query is read only when it is a plain string: one with an escape, a doubled quote or a prefix, in hexadecimal, or put together from parts, cannot be told, and what goes with it is left out. The same holds for a path with an asterisk in it, which covers every key.
+- A column that holds a serialised payload (a queued job, a session, a cache entry) should be banned or left off the safe list, since its contents are not read.
+- A value left out in one place is left out wherever the same message has an equal one, whatever its case and any spaces, quotes, `%`, `_`, `+` or `*` around it, so a search over several columns does not show its term beside an allowed one. The strings inside a JSON value are compared too.
+- A string or number written into the query is treated like a bound value. The numbers of a `limit` or `offset` and JSON paths are left as they are, and comments are removed. A value written without quotes reads as a name and stays. A name in double quotes with anything but letters, digits, `_` and `$` in it is taken for a value, unless a dot is beside it. As it may be a column after all, every value it shares an expression with is left out, and in the column list of an `insert` it is checked as a column name.
+- Values are written with strings in quotes, and cut at `exceptions.trace_arg_max_bytes`. One that a `fields.never.values` pattern matches is left out if it would have to be cut.
 
-- The database driver's own message is kept, and can quote a value (`Duplicate entry 'alice@example.com' for key 'users_email'`).
-- A value written into the SQL itself, instead of bound, stays.
+Left out in every case: a value a query selects, one in a `case` outside an assignment or compared with a subquery, every value when the placeholders and bindings do not match up, and every value of a statement the package does not read, such as `merge`, `create` and `alter`. `mask` and `named` write at most the first 32 KB of a query, and stop at a quote that is never closed.
+
+`ObservabilityLog::safeQueryTables()` returns the tables the safe list names, so an application can write a test that compares them with its schema and fails when a table has not been classified.
+
+The setting covers every line that carries an exception: `error.exception` and its `previous` chain, `job.attempt`, `schedule.task`, exception objects on hand-written lines, the package's own error lines and what is exported.
+
+The database's own words come before the query and can quote a value (`Duplicate entry 'alice@example.com' for key 'users_email'`). `show` leaves them as they are. `mask` replaces each value they quote. `named` does too, except where the text ties the value to a column that may be shown (`Incorrect integer value: 'abc' for column 'age'`, `Key (status)=(new) already exists`). In a message of a form the package does not recognise, in another language for instance, both replace every quoted string and everything in round brackets, and drop the excerpt of the query that follows `LINE 1:`. The same is done to every exception beneath a failed query in the `previous` chain. An exception that wraps one is the application's own, so its message is written as it stands.
+
+Where it repeats, word for word, something of the failed query beneath it, only that copy is cleaned, as with Laravel's deadlock and view exceptions. That covers the message of the query, of a database exception and of any exception beneath the query, the driver's text in `errorInfo[2]`, and the query itself with or without its values (`getSql()`, `getRawSql()`); when the original is not kept as `previous`, or the copy is altered, the package cannot recognise it.
+
+It does not reach everything:
+
+- Text with no quotes or round brackets, such as a trigger's own message or SQLite's `no such column: x`, cannot be recognised as holding a value.
+- In `insert ... select` the database's text ties a value to the column it was going into, not the one it came from.
 - Laravel's own log line and any other reporter use the exception's original message, as do `using` and `extend` hooks that read it from the exception.
 - With `trace_args` on, the bindings are also arguments of the database frames in `trace`.
 
@@ -385,7 +427,7 @@ Registration is automatic through the service provider; no `bootstrap/app.php` c
 | `db_query_count`    | Queries during the attempt, when query collection is on                |
 | `db_query_total_ms` | Total query time during the attempt                                    |
 | `db_slow_queries`   | Slow queries above threshold                                           |
-| `exception`         | `{class, message, file, line, code}` when the attempt failed           |
+| `exception.type`, `exception.message`, `code.file.path`, `code.line.number`, `php.exception.code` | The exception, when the attempt failed. Under the older names, one nested `exception` field: `{class, message, file, line, code}` |
 | `trace_id`          | Correlation id when resolvable                                         |
 
 ### Options
@@ -525,7 +567,7 @@ If the background task is itself an Artisan command, [`CommandSensor`](#command-
 | `db_query_count`    | Queries during the task, when query collection is on (omitted on `skipped`)  |
 | `db_query_total_ms` | Total query time during the task                                             |
 | `db_slow_queries`   | Slow queries above threshold                                                 |
-| `exception`         | `{class, message, file, line, code}` when the task failed                    |
+| `exception.type`, `exception.message`, `code.file.path`, `code.line.number`, `php.exception.code` | The exception, when the task failed. Under the older names, one nested `exception` field: `{class, message, file, line, code}` |
 | `trace_id`          | Correlation id when resolvable                                               |
 
 ### Options
@@ -559,19 +601,19 @@ ScheduledTaskSensor::message(fn ($event) => $event instanceof ScheduledTaskSkipp
 
 ### Logged fields
 
-| Field           | Description                                                                  |
-| --------------- | ---------------------------------------------------------------------------- |
-| `method`        | HTTP method                                                                  |
-| `url`           | Request URL (query string stripped by default, see [Query string](#query-string)) |
-| `host`          | Host portion of the URL                                                      |
-| `path`          | Path portion of the URL                                                      |
-| `query_string`  | Raw query string when `capture_query_string` is on, omitted otherwise        |
-| `status`        | Response status code (omitted on connection failure)                         |
-| `response_size` | Response body size in bytes (omitted on connection failure)                  |
-| `duration_ms`   | Total request time in milliseconds                                           |
-| `exception`     | `{class, message, file, line, code}` when the connection failed              |
-| `headers`       | Full header map when `capture_headers` is enabled (redaction applies)        |
-| `trace_id`      | Correlation id when resolvable                                               |
+| Field                       | Older name      | Description                                                            |
+| --------------------------- | --------------- | ---------------------------------------------------------------------- |
+| `http.request.method`       | `method`        | HTTP method                                                            |
+| `url.full`                  | `url`           | Request URL (query string stripped by default, see [Query string](#query-string)) |
+| `server.address`            | `host`          | Host portion of the URL                                                |
+| `url.path`                  | `path`          | Path portion of the URL                                                |
+| `url.query`                 | `query_string`  | Raw query string when `capture_query_string` is on, omitted otherwise  |
+| `http.response.status_code` | `status`        | Response status code (omitted on connection failure)                   |
+| `http.response.body.size`   | `response_size` | Response body size in bytes (omitted on connection failure)            |
+| `duration_ms`               |                 | Total request time in milliseconds                                     |
+| `exception.type`, `exception.message`, `code.file.path`, `code.line.number`, `php.exception.code` | `exception` | The exception, when the connection failed. The older field is nested: `{class, message, file, line, code}` |
+| `headers`                   |                 | Full header map when `capture_headers` is enabled (redaction applies)  |
+| `trace_id`                  |                 | Correlation id when resolvable                                         |
 
 ### Options
 
@@ -589,7 +631,7 @@ Inherits the shared `channel`, `level`, `failed_level`, `failures_only`, and `ca
 
 ### Query string
 
-By default `url` is emitted without its query string and the `query_string` field is omitted entirely. Outgoing query strings frequently embed API keys, OAuth params, or signed-URL secrets you may not want in your log pipeline, so stripping is the safer default. Flip `capture_query_string` to `true` to emit the full URL and surface the raw query as a separate field:
+By default `url.full` is emitted without its query string and the `url.query` field is omitted entirely (`url` and `query_string` under the older names). Outgoing query strings frequently embed API keys, OAuth params, or signed-URL secrets you may not want in your log pipeline, so stripping is the safer default. An `http`, `https`, `ws` or `wss` address quoted in the message of any exception loses its query string and fragment too, on every line that carries the message (`error.exception` and its `previous` chain, `job.attempt`, `schedule.task`). A user and password are removed from an address of any scheme in such a message (`redis://user:password@host`), and from the address of an outgoing request, whatever this setting says. A password that contains an unencoded slash, quote or space may not be recognised. With [`trace_args`](#trace-arguments) on, an address passed as an argument is written as it was passed. Flip `capture_query_string` to `true` to emit the full URL and surface the raw query as a separate field:
 
 ```php
 'outgoing_http' => [
@@ -657,7 +699,7 @@ OutgoingHttpSensor::message(fn ($event) => $event instanceof ConnectionFailed ? 
 
 ## Client sensor
 
-`ClientSensor` collects from the browser: unhandled JS errors, Core Web Vitals, named custom events, and client-side pageviews for SPAs. Entries carry the trace ID of the request that rendered the page, so a browser error joins to its `http.request` entry, beside that request's own `duration_ms` and `db_query_count`.
+`ClientSensor` collects from the browser: unhandled JS errors, Core Web Vitals, named custom actions, and client-side pageviews for SPAs. Entries carry the trace ID of the request that rendered the page, so a browser error joins to its `http.request` entry, beside that request's own `duration_ms` and `db_query_count`.
 
 It is the one sensor that opens a public write endpoint, so it does **not** inherit the top-level channel. Switch it on with its own env var:
 
@@ -688,22 +730,37 @@ Four messages, each fixed rather than built from anything the browser sent.
 
 | Message | Fields on top of the shared set |
 | --- | --- |
-| `client.error` | `error_message`, `error_type`, `source`, `line`, `col`, `stack`, `handled` |
+| `client.error` | `exception.message`, `exception.type`, `exception.stacktrace`, `source`, `line`, `col`, `handled` (the first three are `error_message`, `error_type` and `stack` under the older names) |
 | `client.vital` | `vital` (`LCP`, `CLS`, `INP`, `TTFB`, `FCP`), `value`, `rating` |
-| `client.event` | `event`, `props` |
+| `client.action` | `action`, `props` |
 | `client.pageview` | `from`, `to`, `nav_type` (`load` or `spa`) |
 
-Every entry also carries `kind`, `page_id`, `trace_id`, `url`, `host`, `path`, `referrer`, `viewport`, `user_agent` and `ip`. The IP resolves and masks through the same `resolve_ip` / `obfuscate_ip` config as every other sensor.
+`exception.type` is the error's own `name` (`TypeError`). A rejected promise whose reason has no name has no such type: its entry says `UnhandledRejection`, in `error_type` under either naming.
+
+Every entry also carries these:
+
+| Field | Older name | Description |
+| --- | --- | --- |
+| `kind` | | `error`, `vital`, `action` or `pageview` |
+| `page_id` | | The page load the entry came from |
+| `trace_id` | | The trace id of the request that rendered the page |
+| `url.full` | `url` | The page's address |
+| `url.path` | `path` | Path portion of the page's address, with its leading slash under either name |
+| `host` | | Host portion of the page's address |
+| `referrer` | | The page's referrer |
+| `viewport` | | Size of the browser window, as `390x844` |
+| `user_agent.original` | `user_agent` | User-Agent header value |
+| `client.address` | `ip` | The visitor's IP, resolved and masked through the same `resolve_ip` / `obfuscate_ip` config as every other sensor |
 
 Errors log at `failed_level`; the rest at `level`.
 
-### Custom events
+### Custom actions
 
-Event names are allowlisted, so a stranger cannot write arbitrary strings into your log stream:
+Each `track()` call writes a `client.action` entry. Action names are allowlisted, so a stranger cannot write arbitrary strings into your log stream:
 
 ```php
 'client' => [
-    'events' => ['copy', 'tab', 'field'],
+    'actions' => ['copy', 'tab', 'field'],
 ],
 ```
 
@@ -715,7 +772,7 @@ Off by default: on a server-rendered site every page view already logs an `http.
 
 ```php
 'client' => [
-    'collect' => ['error', 'vital', 'event', 'pageview'],
+    'collect' => ['error', 'vital', 'action', 'pageview'],
 ],
 ```
 
@@ -728,13 +785,13 @@ The agent emits the first pageview itself on `init()`, then one per `pageview()`
 | `channel` | `env('OBSERVABILITY_LOG_CLIENT_CHANNEL')` | On/off switch. Does not inherit the top-level channel. |
 | `path` | `_observability` | Where the browser POSTs. Registered outside the `web` group: `sendBeacon` cannot set headers, so there is no session or CSRF. |
 | `middleware` | `['throttle:60,1']` | Applied to that route. |
-| `collect` | `['error', 'vital', 'event']` | Kinds accepted. |
-| `events` | `[]` | Allowlist for custom event names. |
+| `collect` | `['error', 'vital', 'action']` | Kinds accepted. |
+| `actions` | `[]` | Allowlist for custom action names. |
 | `sample_rate` | `1.0` | Fraction of vitals and pageviews the browser sends. Applied client-side, so a sampled-out entry costs no request. |
 | `max_body_bytes` | `8192` | Bodies over this are dropped before they are decoded. |
 | `max_entries` | `20` | Batches over this are truncated. |
 | `stack_max_bytes` | `4096` | Cap on a reported stack. |
-| `max_props` | `10` | Cap on event props. |
+| `max_props` | `10` | Cap on action props. |
 | `prop_max_length` | `200` | Cap on each prop's string value. |
 
 Whatever it decides, the endpoint answers `204` with no body, so it cannot be used to probe what an app collects.
@@ -750,7 +807,7 @@ npm install @devtime-ltd/observability-client
 ```js
 import { init, track } from "@devtime-ltd/observability-client";
 
-init({ endpoint: "/_observability", collect: ["error", "vital", "event"], trace_id: traceId });
+init({ endpoint: "/_observability", collect: ["error", "vital", "action"], trace_id: traceId });
 
 track("copy", { field: "countryCode" });
 ```
@@ -783,7 +840,7 @@ Both the npm build and the inlined script come from one TypeScript source, and C
 
 ### Customising the entry
 
-`ClientSensor::extend/using/message` take the kind as their second argument. `using()` receives the raw browser payload, so anything it keeps is unvalidated.
+`ClientSensor::extend/using/message` take the kind as an argument, and see the older field names whatever `naming` is set to. `using()` receives the raw browser payload, so anything it keeps is unvalidated.
 
 ```php
 ClientSensor::extend(function ($request, string $kind, array $entry) {
@@ -1005,13 +1062,13 @@ Off by default. With `fields.enforce` on, an entry keeps only the fields listed 
 ```
 
 - **`preset`** supplies the lists for the package's own entries.
-  - `standard` is what the sensors emit by default, without URLs and paths, headers, route parameters, exception context and trace arguments. It keeps the route name and pattern. Add a URL back for one line with `'add' => ['http.request' => ['url', 'path']]`.
-  - `strict` is for applications where a log line must not point at a person or carry free text: no user id, IP, user agent, referrer, URL, path, query string, redirect target, exception message or slow query SQL. It keeps the route name and pattern, status, timings, counters, the exception class, file, line and stack.
-- **`lines`** lists the fields for your own messages, and replaces the preset's list for a message it names. A nested field is written with a dot (`exception.class`). An integer key is an index and is left out of the path, in every rule and whether or not the array is a list: `clubs.id` reaches `['clubs' => [3 => ['id' => ...]]]`. PHP turns a numeric string key such as `'3'` into an integer, so it counts as one too.
+  - `standard` is what the sensors emit by default, without URLs and paths, headers, route parameters, exception context and trace arguments. It keeps the route name and pattern. Add a URL back for one line with `'add' => ['http.request' => ['url.full', 'url.path']]`, which works for a browser line such as `client.error` too.
+  - `strict` is for applications where a log line must not point at a person or carry free text: no user id, IP, user agent, referrer, URL, path, query string, redirect target, exception message or slow query SQL. It keeps the route name and pattern, status, timings, counters, the exception class, file, line and stack. A `client.error` line loses its message and its `source`, and its stack is rewritten to the frames alone: the message is removed, and each frame keeps its function name and the name of its script file with the line and column (`at save (app.js:10:5)`), with no host, directory or query string. A frame whose address does not end in a script file, such as one from a script written into the page itself, has `inline` in place of the name. A frame in a form the package does not know is left out. The error's type is kept only when it looks like a class name, `viewport` only when it is a size (`390x844`), `page_id` only when it is at most 64 letters, digits, hyphens and underscores, and `trace_id` only when it is at most 128 of the same characters, as a page can send anything in them. With [`trace.mint`](#trace-context) on, `trace_id` has to be 32 lowercase hex characters and not all zeros.
+- **`lines`** lists the fields for your own messages, and replaces the preset's list for a message it names. A nested field is written with a dot (`previous.class`). An integer key is an index and is left out of the path, in every rule and whether or not the array is a list: `clubs.id` reaches `['clubs' => [3 => ['id' => ...]]]`. PHP turns a numeric string key such as `'3'` into an integer, so it counts as one too.
 - **`add`** names extra fields for a message on top of whatever list it already has, so a field a hook adds to `http.request` can be kept without restating the preset's list.
 - **A key in `lines` or `add` may be a pattern** with `*`, for a hand-written message that carries a value (`'Payment refused: *'`). An exact key wins over a pattern, and the longest matching pattern wins over a shorter one.
 - **A message with no list** keeps only the fields allowed on every entry: the trace, identity and service fields, `alert`, and whatever `always` adds.
-- **`shapes`** gives a field a pattern its value must match; a value that does not is treated as unlisted. It applies whether or not `enforce` is on.
+- **`shapes`** gives a field a pattern its value must match; a value that does not is treated as unlisted. A number or a boolean is checked as its text, `true` as `1` and `false` as an empty string. It applies whether or not `enforce` is on. An exception object is held to the shapes of its parts: `exception.message`, `exception.type` and `exception.stacktrace`, or their older names.
 - **`never`** is a deny list on top, also applied whether or not `enforce` is on: field names that must not appear at any depth, and patterns no string value or array key may match.
 - **`unlisted`** is `drop`, or `throw` to fail a test. Set `OBSERVABILITY_LOG_FIELDS_UNLISTED=throw` in `phpunit.xml` and a stray field throws `UnlistedField` (or `ForbiddenField` for a `never` hit) from the code that wrote the line. Fields the package itself emits but the preset leaves out are dropped quietly in both modes.
 
@@ -1026,22 +1083,24 @@ Off by default. With `fields.enforce` on, an entry keeps only the fields listed 
     ],
     'fields' => ['email'],
     'values' => [],
+    'values_except' => ['exception.message'],
     'query_parameters' => ['invite'],
     'lines' => [
-        'http.request' => ['query_string'],
+        'http.request' => ['url.query'],
         'job.*' => ['connection'],
     ],
 ],
 ```
 
-- **`fields`** and **`values`** apply to every line. An invalid pattern throws `InvalidDenyList` when the application boots, whichever mode `unlisted` is in. A valid one that cannot be run against a particular value counts as a hit for that value. Captured headers, trace ids and browser fields are checked before their byte limits cut them. A field that reads exactly `[redacted]` is not a hit by name, so captured headers such as `cookie` stay as they are. Names ignore case and read `-` as `_`, so `api_key` also covers `API-Key`. A name covers everything beneath it, whether written nested or with dots: `member` drops `['member' => ['name' => ...]]` and `member.name`. Patterns are checked against array keys too. Under `naming = otel`, `exception` covers every field an exception is flattened into, on `error.exception` lines as well.
+- **`fields`** and **`values`** apply to every line. An invalid pattern throws `InvalidDenyList` when the application boots, whichever mode `unlisted` is in. A valid one that cannot be run against a particular value counts as a hit for that value. Captured headers, trace ids and browser fields are checked before their byte limits cut them. A field that reads exactly `[redacted]` is not a hit by name, so captured headers such as `cookie` stay as they are. Names ignore case and read `-` as `_`, so `api_key` also covers `API-Key`. A name covers everything beneath it, whether written nested or with dots: `member` drops `['member' => ['name' => ...]]` and `member.name`. A name with dots matches at any depth and in both forms too, so `member.name` also drops the name from `['order' => ['member' => ['name' => ...]]]`. Patterns are checked against array keys too. Unless `naming` is `legacy`, `exception` covers every field an exception is flattened into, on `error.exception` and `client.error` lines as well. A name with an OpenTelemetry form and an older one is one of two sorts, [set out below](#which-names-cover-each-other).
+- **`values_except`** names fields the `values` patterns do not apply to, such as a message that may contain an email address. It covers everything beneath the field, and matches names as `fields` does, at any depth and [in either naming](#which-names-cover-each-other). The other rules still apply to those fields. It is set in the config only, not by a class in `use`. An entry reaches further than its name suggests: `exception.message` also exempts every field called `message`, at any depth on any line, and `path` also exempts `code.file.path`. The narrower the entry, the better.
 - **`lines`** drops fields from one kind of line only. The key is the line's name (`http.request`, `job.attempt`, or one of your own) and may use `*`. Every key that matches applies. Field names match as they do in `fields`, under either naming.
-- **`query_parameters`** keeps the parameter and replaces its value with `[redacted]`, in the fields `url`, `url.full`, `query_string`, `url.query`, `referer`, `referrer`, `redirect_to`, `from`, `to` and `source`, and in addresses quoted in the text of `message`, `exception.message`, `error_message` and `stack`. These are matched by field name at any depth. No other field is read for addresses. Names ignore case, and `token` also covers `token[]` and `user[token]`. Blanking is not a violation, so it never throws.
-- **`use`** lists classes that supply all four, added to your own entries. A class that does not exist or does not implement `Deny\DenyList` throws `InvalidDenyList` when the application boots.
+- **`query_parameters`** keeps the parameter and replaces its value with `[redacted]`, in the fields `url`, `url.full`, `query_string`, `url.query`, `referer`, `referrer`, `redirect_to`, `from`, `to` and `source`, and in addresses quoted in the text of `message`, `exception.message`, `error_message`, `stack` and `exception.stacktrace`. These are matched by field name at any depth. No other field is read for addresses. Names ignore case, and `token` also covers `token[]` and `user[token]`. Blanking is not a violation, so it never throws.
+- **`use`** lists classes that supply `fields`, `values`, `lines` and `query_parameters`, added to your own entries. A class that does not exist or does not implement `Deny\DenyList` throws `InvalidDenyList` when the application boots.
 
 Every setting except `lines` is an array of non-empty strings, whatever its keys, and `lines` maps a line's name to such an array. Anything else, in the config or returned by a class, throws `InvalidDenyList` when the application boots.
 
-While any of these is set and the field list is not enforced on a line, an exception object in its context is written as an array the rules can read: its class, message, code, file and line, a `trace` of `file:line` strings with no arguments, and the `previous` chain in the same form. `exceptions.trace_args_max_frames` and `exceptions.previous_max_depth` cap them. Where the field list is enforced, an exception object is dropped.
+While any of these or `shapes` is set and the field list is not enforced on a line, an exception object in its context is written as an array the rules can read: its class, message, code, file and line, a `trace` of `file:line` strings with no arguments, and the `previous` chain in the same form. `exceptions.trace_args_max_frames` and `exceptions.previous_max_depth` cap them. Where the field list is enforced, an exception object is dropped.
 
 `CommonSecrets` covers the usual names for passwords, tokens, keys and cookies, value patterns for bearer tokens, private keys, JSON Web Tokens and well-known key prefixes, and the query parameters that carry them. Names match whole: `token` is dropped and `token_count` is kept. Extend it to add your own:
 
@@ -1057,12 +1116,26 @@ class ClubSecrets extends CommonSecrets
 
     public function lines(): array
     {
-        return ['http.request' => ['query_string']];
+        return ['http.request' => ['url.query']];
     }
 }
 ```
 
 Each class is read once per process. `Deny\DenyRules::flush()` forgets what was read, for a test or a long-running worker.
+
+### Which names cover each other
+
+A rule that removes (`fields.never` and `shapes`), and `fields.never.values_except`, may use the OpenTelemetry name or the older one, whichever `naming` is set.
+
+- **These pairs cover each other on every line and at any depth**, in Context, headers, route parameters, exception context and trace arguments as well: `user.id` and `user_id`, `client.address` and `ip`, `user_agent.original` and `user_agent`, `url.full` and `url`, `url.path` and `path`, `url.query` and `query_string`, `exception.message` and `message`, `http.response.body.size` and `response_size`, `http.route` and `route_pattern`.
+- **These are ordinary words that mean something else elsewhere**, so their pairs hold only on the lines that rename the field, at any depth there: `status`, `method`, `scheme`, `host` and `route` on `http.request`, `http.outgoing` and `error.exception` (`http.outgoing` has no `scheme` or `route`), and `class`, `file`, `line`, `code` and `trace` on `error.exception` and inside an exception on any other line. On `client.error`, `exception.message`, `exception.type` and `exception.stacktrace` cover `error_message`, `error_type` and `stack`.
+- **To deny one of those words where it is not renamed, name it as it is written:** `status` on `job.attempt`, `console.command` and `schedule.task`, `class` on `job.queued` and `job.attempt`, `host` on browser lines, `line` on `client.error`, and any of them on a line of your own. The `host` of a browser line is the host in the page's address, which identifies a customer where each customer has a subdomain.
+
+`laravel.exception.code`, which 0.8.0 wrote, still means `php.exception.code` in any of these settings and in the lists below.
+
+`shapes` match a field by its path, so a shape for `user.id` checks `user_id` at the top of a line and not one inside another field.
+
+**A list that keeps does not widen in this way.** In `fields.lines`, `fields.add` and `fields.always`, an older name also stands for the OpenTelemetry name on the lines that rename that field, and nowhere else. `message` keeps the message of an `error.exception` line. To keep the exception's message on `job.attempt`, `schedule.task`, `http.outgoing` or `client.error`, list `exception.message`. Under `legacy` a list matches the name as it is written.
 
 ### Scope and reach
 
@@ -1080,7 +1153,7 @@ A handler that cannot take Monolog processors cannot be held to the list; under 
 
 Two things the list cannot reach: a record's message text (Laravel's own exception log line uses the exception message, so keep the package's channel separate from the default one when messages must not ship), and anything a formatter adds while writing, such as Laravel Cloud's `cloud_request_id`.
 
-With `enforce` on or `naming` set to `otel`, `http.request` entries also carry `route_pattern`: the matched route's URI template (`/users/{user}`), null for a fallback route.
+`http.request` entries carry the matched route's URI template (`/users/{user}`) as `http.route`, null for a fallback route. Under the older names the field is `route_pattern`, and it is written only with `enforce` on.
 
 ## Identity slots
 
@@ -1108,9 +1181,9 @@ What this cannot catch: the check compares a value with the session of the curre
 
 ## OpenTelemetry names
 
-`naming` is `legacy` by default, which keeps the field names documented above. Set it to `otel` to rename the fields that have an [OpenTelemetry semantic convention](https://opentelemetry.io/docs/specs/semconv/) name:
+By default a field that has an [OpenTelemetry semantic convention](https://opentelemetry.io/docs/specs/semconv/) name is written under it. Leave `naming` unset for these default names, or set `OBSERVABILITY_LOG_NAMING=legacy` for the package's older ones:
 
-| Entry | Legacy | `otel` |
+| Entry | Older name | Default name |
 |---|---|---|
 | `http.request`, `http.outgoing` | `method`, `status` | `http.request.method`, `http.response.status_code` |
 | | `url`, `scheme`, `path`, `query_string` | `url.full`, `url.scheme`, `url.path`, `url.query` |
@@ -1118,13 +1191,18 @@ What this cannot catch: the check compares a value with the session of the curre
 | `http.request` | `route_pattern`, `route` | `http.route`, `laravel.route.name` |
 | | `ip`, `user_agent`, `user_id` | `client.address`, `user_agent.original`, `user.id` |
 | `error.exception` | `class`, `message`, `trace` (string form) | `exception.type`, `exception.message`, `exception.stacktrace` |
-| | `code` | `laravel.exception.code` (the package's own; OpenTelemetry has no name for it) |
+| | `code` | `php.exception.code` (the package's own; OpenTelemetry has no name for it) |
 | | `file`, `line` | `code.file.path`, `code.line.number` |
-| `job.attempt`, `schedule.task`, `http.outgoing` | nested `exception.class`, `.message`, `.file`, `.line` | the same flat names as `error.exception` |
+| `client.error`, `client.vital`, `client.action`, `client.pageview` | `url`, `path` | `url.full`, `url.path` |
+| | `user_agent`, `ip` | `user_agent.original`, `client.address` |
+| `client.error` | `error_message`, `error_type`, `stack` | `exception.message`, `exception.type`, `exception.stacktrace` |
+| `job.attempt`, `schedule.task`, `http.outgoing` | nested `exception.class`, `.message`, `.file`, `.line`, `.code` | the same flat names as `error.exception` |
 
-`url.path` is written with its leading slash. Keys are flat strings containing dots, as OpenTelemetry attributes are. Fields with no stable convention name keep their own (`duration_ms`, the job, command, schedule and client fields, `session_id`, `pseudonym_id`). Hooks (`using`, `extend`) always see the legacy names; the rename happens after them. Presets and `fields.lines` can be written in either naming.
+`url.path` is written with its leading slash. Keys are flat strings containing dots, as OpenTelemetry attributes are. Fields with no stable convention name keep their own (`duration_ms`, the job, command and schedule fields, `session_id`, `pseudonym_id`), as does everything else on a browser line. Its `host` is the host in the page's address, so it is not `server.address`. `fields.lines`, `fields.add` and `fields.always` can be written in either naming, except that under `legacy` only the older names match. For `fields.never` and `shapes`, see [which names cover each other](#which-names-cover-each-other).
 
-**Where the package stands against OpenTelemetry.** The aim is to converge on OpenTelemetry's log format, a step at a time. Today the package uses W3C Trace Context for its ids and, under this setting, OpenTelemetry's attribute names. It does not yet write OpenTelemetry's log record or speak OTLP, so an OpenTelemetry backend cannot ingest its entries as they are. OTLP export is the next step.
+**Where the package stands against OpenTelemetry.** The package [exports](#export) OpenTelemetry log records using the semantic conventions' names; it is not an OpenTelemetry SDK and emits no spans or metrics. Its trace and span ids follow W3C Trace Context while [`trace.mint`](#trace-context) is on. A channel with any other driver gets the same entries, under the same names, in that driver's own format.
+
+Two of the names it uses, `user.id` and `http.response.body.size`, are marked Development by OpenTelemetry and may change. Every other name it takes from OpenTelemetry was Stable when this release was written.
 
 Under either naming, `service.name`, `service.version` and `deployment.environment.name` are stamped on every entry when set:
 
@@ -1133,6 +1211,219 @@ OBSERVABILITY_LOG_SERVICE_NAME=shop-api
 OBSERVABILITY_LOG_SERVICE_VERSION=3f2a91c
 OBSERVABILITY_LOG_SERVICE_ENVIRONMENT=production
 ```
+
+## Export
+
+The package can export its lines as OpenTelemetry log records. The endpoint must accept OTLP log records over HTTP as JSON. The package builds the requests itself, with no OpenTelemetry SDK, extension or collector involved, and it emits no spans or metrics.
+
+### Setting it up
+
+Add a channel with the `observability-log` driver to `config/logging.php`:
+
+```php
+'export' => ['driver' => 'observability-log', 'level' => 'debug'],
+```
+
+Then name the endpoint and point the package at the channel:
+
+```env
+OBSERVABILITY_LOG_CHANNEL=export
+OBSERVABILITY_LOG_EXPORT_ENDPOINT=https://logs.example.com/v1/logs
+OBSERVABILITY_LOG_EXPORT_HEADERS=x-example-key=Bearer%20abc123,x-example-source=shop
+```
+
+To send beside a channel you already use, list both in `OBSERVABILITY_LOG_CHANNEL`. Hand-written `Log::` lines on the channel are sent as well. Sending needs PHP's curl extension.
+
+Send one line and read the reply:
+
+```bash
+php artisan observability-log:export-check export
+```
+
+As it stands, lines are sent directly from the process that wrote them. For production, use the [spool](#sending).
+
+### Settings
+
+These live under `export` in `config/observability-log.php`. A key of the same name on the channel wins, so two channels can send to two places.
+
+| Setting | Variable | Default |
+|---|---|---|
+| `endpoint` | `OBSERVABILITY_LOG_EXPORT_ENDPOINT`, used as written | None |
+| `headers` | `OBSERVABILITY_LOG_EXPORT_HEADERS` | None |
+| `compression` (`gzip` or `none`) | `OBSERVABILITY_LOG_EXPORT_COMPRESSION` | `gzip` |
+| `timeout` (sending from the spool, ms) | `OBSERVABILITY_LOG_EXPORT_TIMEOUT` | 10000 |
+| `inline_timeout` (direct sending, ms) | `OBSERVABILITY_LOG_EXPORT_INLINE_TIMEOUT` | 2000 |
+| `transport` (`http` or `spool`) | `OBSERVABILITY_LOG_EXPORT_TRANSPORT` | `http` |
+| `spool_path` | `OBSERVABILITY_LOG_EXPORT_SPOOL_PATH` | `storage/logs/observability-spool` |
+| `spool_max_bytes` | `OBSERVABILITY_LOG_EXPORT_SPOOL_MAX_BYTES` | 67108864 (64 MiB) |
+| `spool_file_mode` (octal) | Config only | `0600` |
+| `max_records` (lines in one request) | Config only | 1000 |
+| `max_request_bytes` (before compression) | Config only | 4194304 (4 MiB) |
+| `resource_attributes` (name to value) | Config only | `[]` |
+
+- **The package reads only its own settings**, and none of them switches the export on. Only a channel with the `observability-log` driver does.
+- **Headers travel only with the endpoint they were set beside.** `OBSERVABILITY_LOG_EXPORT_HEADERS` is used with the package's own endpoint. A channel with its own `endpoint` sends only its own `headers`. A channel with `headers` of its own must have an `endpoint` of its own as well: if that is missing, or comes from a variable that is not set, the channel cannot be created.
+- **The endpoint must begin with `https://` or `http://`.** Plain `http://` sends the headers unencrypted, so keep it for a collector on the same machine.
+- **There is no localhost default.** Without an endpoint the channel cannot be created.
+- **A channel the driver refuses** (no endpoint, one without `https://` or `http://`, or `headers` without an endpoint of its own) falls back to Laravel's emergency logger, which writes that channel's lines to the application's log file. Hand-written lines reach it without the field list; the package's own lines are filtered before they reach any logger. `observability-log:export-check` shows the refusal.
+- **An empty variable counts as unset**, and a number set to 0 means the default.
+- **Headers in a variable** are `key=value,key=value` with percent-encoded values, so a space is `%20`. In the config they can also be an array, whose values are sent as they are.
+
+### How a line becomes a record
+
+| Part of the record | From |
+|---|---|
+| `timeUnixNano`, `observedTimeUnixNano` | When the line was written |
+| `severityNumber`, `severityText` | The log level: debug 5, info 9, notice 10, warning 13, error 17, critical 18, alert 19, emergency 21 |
+| `eventName` | The line's name, when it is lower case and dotted (`http.request`) and at most 256 characters |
+| `body` | The line's name or message, always |
+| `traceId`, `flags` | `trace_id`, when it is 32 lowercase hex characters and not all zeros. `flags` is then 1 |
+| `spanId` | `span_id`, when it is 16 lowercase hex characters, not all zeros, and the trace id was valid |
+| Resource | `service.name`, `service.version`, `deployment.environment.name`, `service.instance.id`, and what `resource_attributes` sets |
+| Attributes | Everything else, under the name it has on the line, including `parent_span_id`, `started_at`, `duration_ms` and fields from Laravel's Context |
+
+- **An id in any other form stays an attribute**, a UUID with hyphens for example. Turn [`trace.mint`](#trace-context) on to have the ids in their own places.
+- **Types are kept.** Strings, integers, decimals and booleans are sent as such, a list as an array and a keyed array as a map. A field that is null is left out. Anything more than 10 levels down is written as `[nested too deeply]`.
+- **`user.id` is sent as a string**, the type OpenTelemetry gives it.
+- **An exception object** under `exception` on a hand-written line becomes `exception.type`, `exception.message` and `exception.stacktrace`, the stack without arguments.
+- **The log channel's name is not sent.**
+- **When `naming` is `legacy`** the attributes keep the older names, and the record's OpenTelemetry schema address (`schemaUrl`, version 1.43.0) is left out.
+
+The resource says which service the lines came from. Each value is the first of these that is set:
+
+| Attribute | Sources, in order |
+|---|---|
+| `service.name` | The line's own field, `OBSERVABILITY_LOG_SERVICE_NAME`, `resource_attributes`, then `unknown_service:php` |
+| `service.version` | The line's own field, `OBSERVABILITY_LOG_SERVICE_VERSION`, `resource_attributes` |
+| `deployment.environment.name` | The line's own field, `OBSERVABILITY_LOG_SERVICE_ENVIRONMENT`, `resource_attributes` |
+| `service.instance.id` | `OBSERVABILITY_LOG_SERVICE_INSTANCE_ID`, `resource_attributes`, then a UUID made from the host name, the same for every process on that host |
+| Any other name | `resource_attributes` |
+
+`resource_attributes` maps names to values, such as `'cloud.region' => 'eu-central-1'`, and affects only what is exported. Every value is sent as a string. An array, a null, an empty string or an entry without a name is left out.
+
+An `http.request` line at `info` with these fields:
+
+```json
+{
+    "http.request.method": "GET",
+    "http.route": "/orders/{order}",
+    "http.response.status_code": 200,
+    "user.id": 42,
+    "duration_ms": 4.47,
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "05c8d74ddc85697b",
+    "service.name": "shop-api"
+}
+```
+
+is sent as:
+
+```json
+{"resourceLogs": [{
+  "resource": {"attributes": [
+    {"key": "service.name", "value": {"stringValue": "shop-api"}},
+    {"key": "service.instance.id", "value": {"stringValue": "8b75369e-af10-5718-b46a-cb8683e12958"}}
+  ]},
+  "scopeLogs": [{
+    "scope": {"name": "devtime-ltd/laravel-observability-log", "version": "v0.9.0"},
+    "logRecords": [{
+      "timeUnixNano": "1798541386185269000",
+      "observedTimeUnixNano": "1798541386185269000",
+      "severityNumber": 9,
+      "severityText": "INFO",
+      "eventName": "http.request",
+      "body": {"stringValue": "http.request"},
+      "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "spanId": "05c8d74ddc85697b",
+      "flags": 1,
+      "attributes": [
+        {"key": "http.request.method", "value": {"stringValue": "GET"}},
+        {"key": "http.route", "value": {"stringValue": "/orders/{order}"}},
+        {"key": "http.response.status_code", "value": {"intValue": "200"}},
+        {"key": "user.id", "value": {"stringValue": "42"}},
+        {"key": "duration_ms", "value": {"doubleValue": 4.47}}
+      ]
+    }],
+    "schemaUrl": "https://opentelemetry.io/schemas/1.43.0"
+  }],
+  "schemaUrl": "https://opentelemetry.io/schemas/1.43.0"
+}]}
+```
+
+### Sending
+
+`transport` decides what happens to the lines a process has collected. Either way they are held in memory and handed over when the request, job or command ends, or sooner at `max_records` or `max_request_bytes`. Queue workers hand over after each job, and Octane after each request, task and tick. A long-running command of your own hands over only at those limits and when it ends. A process killed outright loses what it was holding.
+
+**`http`** sends straight from that process.
+
+- It makes one attempt, with `inline_timeout` as its limit. If the endpoint refuses the lines for any reason or cannot be reached, they are dropped, with a warning in PHP's error log.
+- It needs nothing else running, which suits development and low volumes.
+
+**`spool`** appends the lines to a file on disk, and `observability-log:export-daemon` sends them. Use it in production:
+
+```env
+OBSERVABILITY_LOG_EXPORT_TRANSPORT=spool
+```
+
+What the daemon does depends on the reply:
+
+| Reply | Lines from the spool |
+|---|---|
+| 2xx | Sent. Lines the reply says were rejected are not sent again, and are counted in a warning |
+| 408, 429, 430, 500, 502, 503, 504, or no reply | Kept and tried again |
+| 401, 403 | Kept and tried again after five minutes, so a wrong or expired token does not cost any lines while the spool has room |
+| Anything else, such as 400, 404, 413 or a redirect | That request's lines are dropped with a warning, and the rest carry on |
+
+- **`Retry-After`** is followed on the statuses in the second row, in seconds or as a date, up to five minutes.
+- **Without it, the wait doubles** with each failure, from the daemon's interval up to five minutes, with some randomness. A request that is accepted resets it.
+- **Each channel waits on its own**, so one endpoint that is down does not hold up another.
+- **A line can arrive twice**, when the endpoint accepted a request and its reply was lost.
+
+Under either transport, a single line larger than `max_request_bytes` is dropped with a warning.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `observability-log:export-daemon {channel?} {--interval=5}` | Keeps sending what is in the spool, pausing `interval` seconds between passes (at least 1) |
+| `observability-log:export {channel?}` | Makes one pass over the spool and ends, for running from the scheduler instead of a daemon |
+| `observability-log:export-check {channel?}` | Sends one line named `observability.check` straight to the endpoint, past the spool, and prints the reply without the credentials in the headers or the endpoint |
+
+Without a channel, each covers every export channel that uses the spool. `observability-log:export-check` also takes the name of a channel that sends directly.
+
+Exit codes:
+
+- **All three** exit 1 when a channel cannot be used: it does not use the `observability-log` driver, has no endpoint or one without `https://` or `http://`, has `headers` but no `endpoint` of its own, or has an unknown transport. Without a channel argument, one such export channel stops the command for all of them.
+- **`observability-log:export-check`** exits 0 only when every line it sent was accepted with a 2xx reply that is empty or a JSON object, and 1 otherwise. A web page from a proxy or a sign-in wall is reported as not a JSON object. It also exits 1 when no channel uses the spool and none was named.
+- **`observability-log:export`** exits 0 once its pass is over, even if lines were kept or refused. Read its output for those.
+- **`observability-log:export-daemon`** exits 0 when it is stopped, and 1 straight away when no channel uses the spool.
+
+### Running the spool
+
+- **Keep the daemon running** under a process supervisor on every server that writes lines, as a user that can read and write the spool directory.
+- **Writers and the sender must run as the same user** by default. The package creates the spool directory with mode 0700 and its files with 0600, so other users on the server cannot read the lines. If your web server, workers and daemon run as different users in one group, set `export.spool_file_mode` to `0660`, which makes the directory 0770. The mode is applied only when a file or directory is created, so change those that already exist yourself.
+- **Restart it on each deploy.** It reads its settings once, when it starts.
+- **Install PHP's pcntl extension** for a clean stop. On SIGTERM or SIGINT the daemon finishes the request in flight and exits, so give the supervisor longer than `timeout` before it kills the process. Without pcntl it stops at once, and the request in flight may be sent again.
+- **Each channel has one spool file**, named after the channel, so the channel must be listed in `config/logging.php`. One built on the fly with `Log::build()` cannot use the spool. Two channels with identical settings share a file.
+- **Two applications must not share a `spool_path`** if they have a channel of the same name, or each would send the other's lines.
+- **`spool_max_bytes` limits two things.** The file being written stops taking new lines when it is full, which happens when no daemon is running. The files waiting to be sent are held to the same limit by dropping the oldest, which happens when the endpoint has been unreachable for a long time. Both leave a warning, and together they can use twice the limit on disk.
+- **Empty the spool before renaming a channel or switching it back to `http`.** Files under the old name, or for a channel that no longer uses the spool, are never sent. Check that none named after the channel are left in the spool directory.
+- **Add `observability-log:export` to `commands.ignore`** if you schedule it, unless you want a `console.command` entry for each run.
+
+### What is kept out
+
+- **The [field list](#field-list) and deny lists are applied to each line before it is sent** or written to the spool, on every export channel, with no tap needed.
+- **The resource goes through the deny lists and `shapes` too**, so a denied `service.version` is not put back by `resource_attributes`. A denied name is absent from the resource.
+- **A record's message text is not filtered**, and it is sent as the `body`. If your application's default log channel is also the export channel, Laravel's own line for an exception carries the exception's message there, even under the `strict` preset. To avoid it, keep the export channel out of the default stack and write only the package's lines to it.
+- **Headers are never written to the spool.**
+- **A header value, query string value or password that a server repeats in its reply** is replaced with `[redacted]` in warnings and in what `observability-log:export-check` prints, when it is at least four characters long.
+- **Warnings about sending go to PHP's error log**, never through a Laravel log channel, so a failing export cannot feed itself. Most are given once per process. The daemon also prints when lines are kept and when it will try again.
+
+### Limits
+
+- **JSON only.** An endpoint that takes only protobuf needs something in front of it that converts.
+- **A queued job on the `sync` driver sends inside the web request** under the `http` transport, so a slow endpoint holds up the visitor for up to `inline_timeout`.
+- **Where a store files each part of a record is up to the store.** Send a few lines and look at the field names it gives them before building dashboards or monitors on it.
 
 ## Your own lines and alerts
 
@@ -1160,7 +1451,7 @@ ObservabilityLog::alert('payments.webhook.rejected', ['provider' => 'stripe', 'c
 
 Fields outside a name's list are dropped, whether or not the field list is enforced. An unregistered name is still written, with no fields, because losing an alert is worse than a bare one. Under `unlisted = throw` both cases throw instead, so a test catches them.
 
-Neither call throws into the application in production. `php artisan observability:test-alert` writes the built-in `alert.test`, for proving the path from the application to whoever is notified.
+Neither call throws into the application in production. `php artisan observability-log:test-alert` writes the built-in `alert.test`, for proving the path from the application to whoever is notified.
 
 ## Testing your application's lines
 
@@ -1198,10 +1489,10 @@ The recorder and the settings it changes live on the application instance. Larav
 ## Heartbeat
 
 ```php
-Schedule::command('observability:heartbeat --queue')->everyMinute();
+Schedule::command('observability-log:heartbeat --queue')->everyMinute();
 ```
 
-Each run writes `scheduler.heartbeat`. With `--queue` it also dispatches a small job that writes `queue.heartbeat` with `wait_ms`, the time the job waited. A monitor that alerts when no heartbeat has arrived for a few minutes notices a stopped scheduler, a stopped worker, or entries no longer reaching the store. Add `observability:heartbeat` to `commands.ignore` unless you also want a `console.command` entry each minute.
+Each run writes `scheduler.heartbeat`. With `--queue` it also dispatches a small job that writes `queue.heartbeat` with `wait_ms`, the time the job waited. A monitor that alerts when no heartbeat has arrived for a few minutes notices a stopped scheduler, a stopped worker, or entries no longer reaching the store. Add `observability-log:heartbeat` to `commands.ignore` unless you also want a `console.command` entry each minute.
 
 ## Octane, RoadRunner, Swoole
 
@@ -1223,7 +1514,7 @@ Each row shows the entry name emitted on the configured log channel.
 - [x] `CommandSensor` (`console.command`), Artisan command completions
 - [x] `ScheduledTaskSensor` (`schedule.task`), scheduled task completions
 - [x] `OutgoingHttpSensor` (`http.outgoing`), outgoing HTTP via the `Http` facade
-- [x] `ClientSensor` (`client.error`, `client.vital`, `client.event`, `client.pageview`), browser telemetry
+- [x] `ClientSensor` (`client.error`, `client.vital`, `client.action`, `client.pageview`), browser telemetry
 - [ ] `CacheSensor` (`cache.hit`, `cache.miss`, `cache.write`, `cache.delete`), cache operations
 - [ ] `MailSensor` (`mail.sent`), mail delivery
 - [ ] `NotificationSensor` (`notification.sent`), notification delivery
