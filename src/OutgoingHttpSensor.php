@@ -4,7 +4,9 @@ namespace DevtimeLtd\LaravelObservabilityLog;
 
 use Closure;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
+use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
 use DevtimeLtd\LaravelObservabilityLog\Support\RequestContext;
+use DevtimeLtd\LaravelObservabilityLog\Support\TraceContext;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Http\Client\Events\ResponseReceived;
@@ -69,6 +71,8 @@ class OutgoingHttpSensor
 
     public static function recordSending(RequestSending $event): void
     {
+        TraceContext::startOutgoing($event->request);
+
         if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
             return;
         }
@@ -82,28 +86,32 @@ class OutgoingHttpSensor
 
     public static function recordReceived(ResponseReceived $event): void
     {
-        if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
-            return;
-        }
+        TraceContext::finish('outgoing', $event->request, function () use ($event) {
+            if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
+                return;
+            }
 
-        if (self::isIgnored($event->request->url())) {
-            return;
-        }
+            if (self::isIgnored($event->request->url())) {
+                return;
+            }
 
-        app(self::class)->emitReceived($event);
+            app(self::class)->emitReceived($event);
+        });
     }
 
     public static function recordConnectionFailed(ConnectionFailed $event): void
     {
-        if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
-            return;
-        }
+        TraceContext::finish('outgoing', $event->request, function () use ($event) {
+            if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
+                return;
+            }
 
-        if (self::isIgnored($event->request->url())) {
-            return;
-        }
+            if (self::isIgnored($event->request->url())) {
+                return;
+            }
 
-        app(self::class)->emitConnectionFailed($event);
+            app(self::class)->emitConnectionFailed($event);
+        });
     }
 
     private function onSending(RequestSending $event): void
@@ -143,9 +151,12 @@ class OutgoingHttpSensor
                 self::sensorConfig('channel'),
                 self::levelForStatus($bucket),
                 self::resolveMessage($event, self::sensorConfig('message', 'http.outgoing')),
-                $entry
+                $entry,
+                'http.outgoing'
             );
         } catch (Throwable $e) {
+            self::rethrowFieldViolation($e);
+
             self::reportInternalError($e);
         }
     }
@@ -171,9 +182,12 @@ class OutgoingHttpSensor
                 self::sensorConfig('channel'),
                 self::levelForStatus('failed'),
                 self::resolveMessage($event, self::sensorConfig('message', 'http.outgoing')),
-                $entry
+                $entry,
+                'http.outgoing'
             );
         } catch (Throwable $e) {
+            self::rethrowFieldViolation($e);
+
             self::reportInternalError($e);
         }
     }
@@ -332,7 +346,7 @@ class OutgoingHttpSensor
     private static function reportInternalError(Throwable $e): void
     {
         try {
-            Log::error('[OutgoingHttpSensor] '.$e->getMessage());
+            Log::error('[OutgoingHttpSensor] '.QueryMessage::for($e));
         } catch (Throwable) {
         }
     }

@@ -3,6 +3,13 @@
 namespace DevtimeLtd\LaravelObservabilityLog\Concerns;
 
 use Closure;
+use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
+use DevtimeLtd\LaravelObservabilityLog\Support\ForbiddenField;
+use DevtimeLtd\LaravelObservabilityLog\Support\Pipeline;
+use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
+use DevtimeLtd\LaravelObservabilityLog\Support\UnguardedHandler;
+use DevtimeLtd\LaravelObservabilityLog\Support\UnlistedField;
+use DevtimeLtd\LaravelObservabilityLog\Testing\ObservabilityLogFake;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -83,6 +90,26 @@ trait EmitsEntries
         return is_string($ip) ? $ip : null;
     }
 
+    /** An `extend` callback may read the id and a `message` closure may pick another list, so either forces the lookup. */
+    protected static function userId(
+        Request $request,
+        string $kind,
+        Closure|string|null $messageOverride,
+        ?Closure $extendCallback
+    ): mixed {
+        try {
+            $message = $messageOverride ?? self::sensorConfig('message', $kind);
+
+            if ($extendCallback === null && is_string($message) && ! FieldList::couldKeep($message, 'user_id', $kind)) {
+                return null;
+            }
+
+            return $request->user()?->getAuthIdentifier();
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
     /**
      * Invoke a callable read from config. The package always passes
      * the documented argument list; user-defined functions, closures,
@@ -105,7 +132,7 @@ trait EmitsEntries
                     '[%s] %s callable threw: %s',
                     class_basename(static::class),
                     $configKey,
-                    $e->getMessage()
+                    QueryMessage::for($e)
                 ));
             } catch (Throwable) {
             }
@@ -146,7 +173,8 @@ trait EmitsEntries
         mixed $channelConfig,
         string $level,
         string $message,
-        array $entry
+        array $entry,
+        string $kind = ''
     ): void {
         $channels = self::normaliseChannels($channelConfig);
 
@@ -154,11 +182,28 @@ trait EmitsEntries
             return;
         }
 
+        $entry = Pipeline::process($kind, $message, $entry);
+
+        if (app()->bound(ObservabilityLogFake::class)) {
+            app(ObservabilityLogFake::class)->record($message, $entry, $kind);
+
+            return;
+        }
+
         $logger = count($channels) === 1
             ? Log::channel($channels[0])
             : Log::stack($channels);
 
-        $logger->log($level, $message, $entry);
+        FieldList::guard($logger);
+
+        FieldList::writing($message, $kind, static fn () => $logger->log($level, $message, $entry));
+    }
+
+    protected static function rethrowFieldViolation(Throwable $e): void
+    {
+        if ($e instanceof UnlistedField || $e instanceof ForbiddenField || $e instanceof UnguardedHandler) {
+            throw $e;
+        }
     }
 
     /** Returns null and logs via Log::error when the callback throws. */
@@ -172,7 +217,7 @@ trait EmitsEntries
                     '[%s] %s callback threw: %s',
                     class_basename(static::class),
                     $role,
-                    $e->getMessage()
+                    QueryMessage::for($e)
                 ));
             } catch (Throwable) {
             }

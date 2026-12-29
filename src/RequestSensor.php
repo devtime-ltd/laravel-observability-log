@@ -5,7 +5,11 @@ namespace DevtimeLtd\LaravelObservabilityLog;
 use Closure;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\TracksDatabaseQueries;
+use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
+use DevtimeLtd\LaravelObservabilityLog\Support\Naming;
+use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
 use DevtimeLtd\LaravelObservabilityLog\Support\RequestContext;
+use DevtimeLtd\LaravelObservabilityLog\Support\TraceContext;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -79,6 +83,21 @@ class RequestSensor
 
     public function handle(Request $request, Closure $next): Response
     {
+        FieldList::guardChannels();
+        TraceContext::startRequest($request);
+
+        try {
+            $response = $this->observe($request, $next);
+            TraceContext::addResponseHeader($response);
+
+            return $response;
+        } finally {
+            TraceContext::finishRequest($request);
+        }
+    }
+
+    private function observe(Request $request, Closure $next): Response
+    {
         if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
             return $next($request);
         }
@@ -91,11 +110,13 @@ class RequestSensor
 
         try {
             $response = $next($request);
-            $this->log($request, $response, microtime(true) - $start);
+            $elapsed = microtime(true) - $start;
+            TraceContext::within('request', $request, fn () => $this->log($request, $response, $elapsed));
 
             return $response;
         } catch (Throwable $e) {
-            $this->log($request, null, microtime(true) - $start);
+            $elapsed = microtime(true) - $start;
+            TraceContext::within('request', $request, fn () => $this->log($request, null, $elapsed));
 
             throw $e;
         } finally {
@@ -149,11 +170,14 @@ class RequestSensor
                 self::sensorConfig('channel'),
                 $level,
                 $message,
-                $entry
+                $entry,
+                'http.request'
             );
         } catch (Throwable $e) {
+            self::rethrowFieldViolation($e);
+
             try {
-                Log::error('[RequestSensor] '.$e->getMessage());
+                Log::error('[RequestSensor] '.QueryMessage::for($e));
             } catch (Throwable) {
             }
         }
@@ -189,11 +213,13 @@ class RequestSensor
             'status' => $response?->getStatusCode(),
             'content_type' => $response?->headers->get('Content-Type'),
             'response_size' => $responseSize,
-            'user_id' => $request->user()?->getAuthIdentifier(),
+            'user_id' => self::userId($request, 'http.request', self::$messageOverride, self::$extendCallback),
             'ip' => $ip,
             'user_agent' => $request->userAgent(),
             'referer' => $request->header('referer'),
         ];
+
+        $entry += Naming::routeFields($request);
 
         if ($response && $response->isRedirect()) {
             $entry['redirect_to'] = $response->headers->get('Location');

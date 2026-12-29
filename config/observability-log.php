@@ -190,6 +190,228 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Trace context
+    |--------------------------------------------------------------------------
+    |
+    | With "mint" on, the package makes a W3C trace id (32 hex) for each
+    | request, command and scheduled task, and a span id (16 hex) for each
+    | unit of work, so entries carry trace_id, span_id, parent_span_id and
+    | started_at. Queued jobs continue the trace of whatever dispatched
+    | them. The "trace_id" option above is then ignored: an id from outside
+    | is only continued when "accept" lists "traceparent".
+    |
+    | "propagate_to" lists the outgoing hosts that are sent a traceparent
+    | header ("api.example.com", "*.example.com"). "response_header" names
+    | a response header that echoes the trace id, e.g. "X-Trace-Id".
+    |
+    */
+
+    'trace' => [
+
+        'mint' => env('OBSERVABILITY_LOG_TRACE_MINT', false),
+
+        'accept' => [
+            // 'traceparent',
+        ],
+
+        'propagate_to' => [],
+
+        'response_header' => null,
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Identity slots
+    |--------------------------------------------------------------------------
+    |
+    | Optional ids the application supplies through
+    | ObservabilityLog::identify(). Each slot is a regular expression the
+    | value must match, or null to switch the slot off. A value that does
+    | not match is dropped.
+    |
+    | "session_id" is an id the application makes up for one visit or one
+    | app launch. Laravel's own session id is a credential and is refused.
+    |
+    */
+
+    'identity' => [
+
+        'session_id' => null, // e.g. '/\Asession_[0-9a-z]{26}\z/'
+
+        'pseudonym_id' => null, // e.g. '/\Apseudonym_[0-9a-z]{26}\z/'
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Service identity
+    |--------------------------------------------------------------------------
+    |
+    | Stamped on every entry as service.name, service.version and
+    | deployment.environment.name. A null value is left off.
+    |
+    */
+
+    'service' => [
+
+        'name' => env('OBSERVABILITY_LOG_SERVICE_NAME'),
+
+        'version' => env('OBSERVABILITY_LOG_SERVICE_VERSION'),
+
+        'environment' => env('OBSERVABILITY_LOG_SERVICE_ENVIRONMENT'),
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Field naming
+    |--------------------------------------------------------------------------
+    |
+    | "legacy" keeps the package's own field names. "otel" renames the
+    | fields that have an OpenTelemetry semantic convention name
+    | (status becomes http.response.status_code). Hooks always see the
+    | legacy names; the rename happens after them.
+    |
+    */
+
+    'naming' => env('OBSERVABILITY_LOG_NAMING', 'legacy'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Field list
+    |--------------------------------------------------------------------------
+    |
+    | With "enforce" on, an entry keeps only the fields listed for its
+    | message, and everything else is dropped: the sensor's own fields,
+    | whatever a hook added, and whatever Laravel's Context appended. The
+    | list is applied to every record written to a channel the package
+    | writes to, so a hand-written Log:: call on that channel is held to
+    | it as well. "scope" set to "package" leaves alone a record whose
+    | message has no list at all; "shapes" and "never" still apply to it.
+    |
+    | "preset" supplies lists for the package's own entries: "standard",
+    | or "strict" (no user id, IP, user agent, URL, path, query string,
+    | route parameters, exception message or exception context). "lines"
+    | adds or replaces lists per message; a nested field is named with a
+    | dot ("exception.class"). "add" names fields allowed on a message on
+    | top of the list it already has. A key in "lines" or "add" may use
+    | "*" to match a message that carries a value ("Fetch failed: *").
+    | "always" names fields allowed on every entry besides the trace,
+    | identity and service fields.
+    |
+    | "unlisted" is "drop", or "throw" to fail a test on a stray field.
+    |
+    | "shapes" maps a field name to a regular expression its value must
+    | match; a value that does not is treated as unlisted.
+    |
+    | "never" is a deny list on top, checked whether or not "enforce" is
+    | on: field names that must not appear at any depth, and regular
+    | expressions no string value may match. A hit is dropped under
+    | "drop" and thrown under "throw". A pattern that is not valid stops
+    | the application booting.
+    |
+    | "never.lines" removes field names from one kind of line only. The key
+    | is the line's name and may use "*"; every key that matches applies.
+    | "never.query_parameters" names query string parameters whose values
+    | read "[redacted]" in url, query_string, referer, referrer,
+    | redirect_to, from, to and source, and in addresses quoted in
+    | message, error_message and stack, under either naming.
+    | "never.use" lists classes that implement Deny\DenyList and supply
+    | entries for all of these, added to the ones written here. Extend
+    | Deny\CommonSecrets to add your own to the shipped list.
+    |
+    */
+
+    'fields' => [
+
+        'enforce' => env('OBSERVABILITY_LOG_FIELDS_ENFORCE', false),
+
+        'scope' => 'channel', // or 'package'
+
+        'preset' => null,
+
+        'lines' => [
+            // 'flow.send.sent' => ['flow', 'step', 'send_id'],
+        ],
+
+        'add' => [
+            // 'http.request' => ['tenant_id'],
+        ],
+
+        'always' => [],
+
+        'unlisted' => env('OBSERVABILITY_LOG_FIELDS_UNLISTED', 'drop'),
+
+        'shapes' => [
+            // 'club_id' => '/\Aclub_[0-9a-z]{26}\z/',
+        ],
+
+        'never' => [
+
+            'use' => [
+                // \DevtimeLtd\LaravelObservabilityLog\Deny\CommonSecrets::class,
+            ],
+
+            'fields' => [],
+
+            'values' => [],
+
+            'query_parameters' => [],
+
+            'lines' => [
+                // 'http.request' => ['query_string'],
+            ],
+
+        ],
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Alerts
+    |--------------------------------------------------------------------------
+    |
+    | An alert is an entry with a registered name, written through
+    | ObservabilityLog::alert() at its own level and marked "alert" so a
+    | monitor can match it. "names" maps each alert name to the fields it
+    | may carry; anything else is dropped, whether or not the field list
+    | above is enforced.
+    |
+    */
+
+    'alerts' => [
+
+        'level' => 'error',
+
+        'names' => [
+            // 'payments.webhook.rejected' => ['provider', 'count'],
+        ],
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Heartbeat
+    |--------------------------------------------------------------------------
+    |
+    | "php artisan observability:heartbeat" writes one entry, for a
+    | monitor that alerts when none has arrived. Schedule it every minute.
+    | With --queue it also dispatches a job that writes the queue's own
+    | heartbeat with the time it waited.
+    |
+    */
+
+    'heartbeat' => [
+
+        'message' => 'scheduler.heartbeat',
+
+        'queue_message' => 'queue.heartbeat',
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Request logging
     |--------------------------------------------------------------------------
     |
@@ -222,6 +444,11 @@ return [
             // e.g. \Illuminate\Auth\AuthenticationException::class
         ],
 
+        // Run ahead of the application's own report callbacks, so one
+        // that returns false (as Laravel Cloud's error tracking does)
+        // cannot stop the entry. Off: such a callback still decides.
+        'report_first' => env('OBSERVABILITY_LOG_EXCEPTIONS_REPORT_FIRST', false),
+
         // Depth of the "previous" exception chain.
         //   null: capture the full chain, unbounded.
         //   0 (or negative): omit the "previous" field entirely.
@@ -242,6 +469,29 @@ return [
         // ['truncated' => 'after N frames'] marker is appended when
         // the cap is reached.
         'trace_args_max_frames' => 50,
+
+        // With trace_args on, key each argument by its parameter name
+        // instead of its position, so "fields.never.fields" can remove
+        // one by name. An argument whose name cannot be found keeps its
+        // position. The names are looked up only while an exception is
+        // being reported.
+        'trace_arg_names' => false,
+
+        // Byte cap on each string argument (only used when trace_args is
+        // true). null or 0 disables. Arrays are always kept to 10 items
+        // and three levels, and an object is shown as its class name.
+        'trace_arg_max_bytes' => 200,
+
+        // Add "fingerprint": 16 hex characters from the exception class
+        // and the application file and function it came from. Holds when
+        // line numbers move, and across servers with different paths.
+        'fingerprint' => false,
+
+        // Leave the placeholders in a failed query's message instead of
+        // the bound values Laravel puts there. Applies to jobs and
+        // scheduled tasks as well. Always on while "fields.enforce" is
+        // on. See the README for what it cannot reach.
+        'mask_query_bindings' => false,
 
         // Byte cap on the string form of the trace. null or 0 disables.
         'trace_string_max_bytes' => 16384,

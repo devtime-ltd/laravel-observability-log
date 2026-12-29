@@ -5,7 +5,10 @@ namespace DevtimeLtd\LaravelObservabilityLog;
 use Closure;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\TracksDatabaseQueries;
+use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
+use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
 use DevtimeLtd\LaravelObservabilityLog\Support\RequestContext;
+use DevtimeLtd\LaravelObservabilityLog\Support\TraceContext;
 use Illuminate\Console\Events\ScheduledBackgroundTaskFinished;
 use Illuminate\Console\Events\ScheduledTaskFailed;
 use Illuminate\Console\Events\ScheduledTaskFinished;
@@ -72,6 +75,9 @@ class ScheduledTaskSensor
 
     public static function recordStarting(ScheduledTaskStarting $event): void
     {
+        FieldList::guardChannels();
+        TraceContext::startTask($event->task);
+
         if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
             return;
         }
@@ -80,6 +86,11 @@ class ScheduledTaskSensor
     }
 
     public static function recordFinished(ScheduledTaskFinished $event): void
+    {
+        TraceContext::within('task', $event->task, fn () => self::onFinished($event));
+    }
+
+    private static function onFinished(ScheduledTaskFinished $event): void
     {
         if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
             return;
@@ -112,6 +123,12 @@ class ScheduledTaskSensor
 
     public static function recordBackgroundFinished(ScheduledBackgroundTaskFinished $event): void
     {
+        TraceContext::startUnit('background-task', $event->task);
+        TraceContext::finish('background-task', $event->task, fn () => self::onBackgroundFinished($event));
+    }
+
+    private static function onBackgroundFinished(ScheduledBackgroundTaskFinished $event): void
+    {
         if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
             return;
         }
@@ -125,14 +142,27 @@ class ScheduledTaskSensor
 
     public static function recordFailed(ScheduledTaskFailed $event): void
     {
-        if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
-            return;
-        }
+        TraceContext::within('task', $event->task, function () use ($event) {
+            if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
+                return;
+            }
 
-        app(self::class)->emitTerminal($event, 'failed', $event->exception);
+            app(self::class)->emitTerminal($event, 'failed', $event->exception);
+        });
     }
 
     public static function recordSkipped(ScheduledTaskSkipped $event): void
+    {
+        TraceContext::startTask($event->task);
+
+        try {
+            TraceContext::within('task', $event->task, fn () => self::onSkipped($event));
+        } finally {
+            TraceContext::clearTask();
+        }
+    }
+
+    private static function onSkipped(ScheduledTaskSkipped $event): void
     {
         if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
             return;
@@ -189,9 +219,12 @@ class ScheduledTaskSensor
                 self::sensorConfig('channel'),
                 self::levelForStatus($status),
                 self::resolveMessage($event, self::sensorConfig('message', 'schedule.task')),
-                $entry
+                $entry,
+                'schedule.task'
             );
         } catch (Throwable $e) {
+            self::rethrowFieldViolation($e);
+
             self::reportInternalError($e);
         }
     }
@@ -265,9 +298,12 @@ class ScheduledTaskSensor
                 self::sensorConfig('channel'),
                 self::levelForStatus($status),
                 self::resolveMessage($event, self::sensorConfig('message', 'schedule.task')),
-                $entry
+                $entry,
+                'schedule.task'
             );
         } catch (Throwable $e) {
+            self::rethrowFieldViolation($e);
+
             self::reportInternalError($e);
         } finally {
             if ($this->tasks === []) {
@@ -340,7 +376,7 @@ class ScheduledTaskSensor
         if ($exception !== null) {
             $entry['exception'] = [
                 'class' => get_class($exception),
-                'message' => $exception->getMessage(),
+                'message' => QueryMessage::for($exception),
                 'file' => $exception->getFile(),
                 'line' => $exception->getLine(),
                 'code' => $exception->getCode(),
@@ -367,7 +403,7 @@ class ScheduledTaskSensor
     private static function reportInternalError(Throwable $e): void
     {
         try {
-            Log::error('[ScheduledTaskSensor] '.$e->getMessage());
+            Log::error('[ScheduledTaskSensor] '.QueryMessage::for($e));
         } catch (Throwable) {
         }
     }

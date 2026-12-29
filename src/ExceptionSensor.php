@@ -4,7 +4,12 @@ namespace DevtimeLtd\LaravelObservabilityLog;
 
 use Closure;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
+use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
+use DevtimeLtd\LaravelObservabilityLog\Support\Fingerprint;
+use DevtimeLtd\LaravelObservabilityLog\Support\ParameterNames;
+use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
 use DevtimeLtd\LaravelObservabilityLog\Support\RequestContext;
+use DevtimeLtd\LaravelObservabilityLog\Support\TraceArguments;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Http\Kernel as HttpKernelContract;
 use Illuminate\Http\Request;
@@ -82,8 +87,10 @@ class ExceptionSensor
         try {
             self::write($e);
         } catch (Throwable $logError) {
+            self::rethrowFieldViolation($logError);
+
             try {
-                Log::error('[ExceptionSensor] '.$logError->getMessage());
+                Log::error('[ExceptionSensor] '.QueryMessage::for($logError));
             } catch (Throwable) {
             }
         } finally {
@@ -124,7 +131,8 @@ class ExceptionSensor
             self::sensorConfig('channel'),
             $level,
             $message,
-            $entry
+            $entry,
+            'error.exception'
         );
     }
 
@@ -135,11 +143,15 @@ class ExceptionSensor
     {
         $entry = [
             'class' => get_class($e),
-            'message' => $e->getMessage(),
+            'message' => QueryMessage::for($e),
             'file' => $e->getFile(),
             'line' => $e->getLine(),
             'code' => $e->getCode(),
         ];
+
+        if (self::sensorConfig('fingerprint', false)) {
+            $entry['fingerprint'] = Fingerprint::for($e);
+        }
 
         $context = self::extractExceptionContext($e);
         if ($context !== null) {
@@ -148,9 +160,9 @@ class ExceptionSensor
 
         if (self::sensorConfig('trace', true)) {
             if (self::sensorConfig('trace_args', false)) {
-                $entry['trace'] = self::capTraceFrames($e->getTrace());
+                $entry['trace'] = self::structuredTrace($e);
             } else {
-                $entry['trace'] = self::truncateTrace($e->getTraceAsString());
+                $entry['trace'] = self::truncateTrace(self::traceWithoutArguments($e));
             }
         }
 
@@ -167,7 +179,7 @@ class ExceptionSensor
             $entry['method'] = $request->method();
             $entry['url'] = $request->fullUrl();
             $entry['route'] = $request->route()?->getName();
-            $entry['user_id'] = $request->user()?->getAuthIdentifier();
+            $entry['user_id'] = self::userId($request, 'error.exception', self::$messageOverride, self::$extendCallback);
             $entry['ip'] = self::clientIp($request);
 
             if (self::sensorConfig('capture_headers')) {
@@ -189,6 +201,26 @@ class ExceptionSensor
         }
 
         return $entry;
+    }
+
+    private static function traceWithoutArguments(Throwable $e): string
+    {
+        $lines = [];
+
+        foreach ($e->getTrace() as $index => $frame) {
+            $lines[] = sprintf(
+                '#%d %s: %s%s%s()',
+                $index,
+                isset($frame['file']) ? $frame['file'].'('.($frame['line'] ?? 0).')' : '[internal function]',
+                $frame['class'] ?? '',
+                $frame['type'] ?? '',
+                $frame['function'] ?? '',
+            );
+        }
+
+        $lines[] = '#'.count($lines).' {main}';
+
+        return implode("\n", $lines);
     }
 
     private static function truncateTrace(string $trace): string
@@ -219,27 +251,38 @@ class ExceptionSensor
     }
 
     /**
-     * @param  list<array<string, mixed>>  $frames
      * @return list<array<string, mixed>>
      */
-    private static function capTraceFrames(array $frames): array
+    private static function structuredTrace(Throwable $e): array
     {
-        $max = self::sensorConfig('trace_args_max_frames', 50);
+        $max = self::positiveLimit('trace_args_max_frames', 50);
+        $refused = self::refusesArguments();
 
-        if (! is_numeric($max)) {
-            return $frames;
+        $frames = ! $refused && self::sensorConfig('trace_arg_names', false)
+            ? ParameterNames::apply($e, $max)
+            : array_slice($e->getTrace(), 0, $max);
+
+        $frames = $refused
+            ? TraceArguments::remove($frames)
+            : TraceArguments::reduce($frames, self::positiveLimit('trace_arg_max_bytes', 200));
+
+        if ($max !== null && count($e->getTrace()) > $max) {
+            $frames[] = ['truncated' => sprintf('after %d frames', $max)];
         }
 
-        $max = (int) $max;
+        return $frames;
+    }
 
-        if ($max <= 0 || count($frames) <= $max) {
-            return $frames;
-        }
+    private static function refusesArguments(): bool
+    {
+        return FieldList::enforcing() && config('observability-log.fields.preset') === 'strict';
+    }
 
-        $capped = array_slice($frames, 0, $max);
-        $capped[] = ['truncated' => sprintf('after %d frames', $max)];
+    private static function positiveLimit(string $key, int $default): ?int
+    {
+        $limit = self::sensorConfig($key, $default);
 
-        return $capped;
+        return is_numeric($limit) && (int) $limit > 0 ? (int) $limit : null;
     }
 
     /**
@@ -270,7 +313,7 @@ class ExceptionSensor
 
             $frame = [
                 'class' => get_class($previous),
-                'message' => $previous->getMessage(),
+                'message' => QueryMessage::for($previous),
             ];
 
             $context = self::extractExceptionContext($previous);
