@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+Everything under Added is off until switched on.
+
+### Added
+
+- **Client sensor across hosts** (`client.allowed_origins`). Pages on listed origins can report to the ingest route on another host. The route answers their preflight and never allows credentials, and the agent uses `fetch` without credentials when its endpoint is on another origin. `@observabilityClient(['endpoint' => ...])` points the agent at an absolute address.
+- **The agent as a file.** `@observabilityClient(['external' => true])` renders a `<script src>` with the config in a data attribute, for pages whose content security policy forbids inline script.
+- **Device fields on client entries:** `platform`, `app_version`, `app_build`, `update_id`, `os_version`, `device_model`, `screen`, `entry_id` and `occurred_at`, the last corrected for the device's clock when the batch carries `sent_at`. They are logged only when sent, under the same names in either naming, so an app can post to the same endpoint. `never.query_parameters` covers `screen`, which may hold a route or a deep link.
+- **Error class and fingerprint** (`client.classify_errors`). `client.error` entries gain `error_class` (`app`, `chunk_load`, `network`, `third_party` or `noise`) and a `fingerprint` that holds across builds that change only content hashes and line numbers. They are worked out on the server before the field list and deny lists run, and never from a value the deny lists refuse, nor from a message the line may not carry.
+
+### Changed
+
+- One running page sends at most `client.max_errors` `client.error` entries, 10 by default, and does not send an error identical to the one it has just sent. The agent sent every error before.
+
 ## [0.9.0] - 2026-12-29
 
 ### Breaking

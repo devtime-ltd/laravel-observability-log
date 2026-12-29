@@ -76,7 +76,7 @@ Two of these, `user.id` and `http.response.body.size`, are marked Development by
 
 `duration_ms`, `session_id`, `pseudonym_id` and the job, command and schedule fields have no stable convention name and keep their own. Nor has an exception's code: PHP's `getCode()` is `php.exception.code`.
 
-A browser line (`client.error`, `client.vital`, `client.action`, `client.pageview`) writes the page's address and the visitor's as a request line does: `url.full`, `url.path`, `user_agent.original` and `client.address`. A browser error writes its message, class and stack as a server exception does: `exception.message`, `exception.type` and `exception.stacktrace`, so the line's name is what tells the two apart. Its other fields keep their own names. `host` is the host in the page's address, not the server that wrote the line, so it is not `server.address`.
+A browser line (`client.error`, `client.vital`, `client.action`, `client.pageview`) writes the page's address and the visitor's as a request line does: `url.full`, `url.path`, `user_agent.original` and `client.address`. A browser error writes its message, class and stack as a server exception does: `exception.message`, `exception.type` and `exception.stacktrace`, so the line's name is what tells the two apart. Its other fields keep their own names, those an app on a device adds among them: OpenTelemetry's names for the version of an operating system or an app's build, a device model and a screen are marked Development. `host` is the host in the page's address, not the server that wrote the line, so it is not `server.address`.
 
 The package writes the names above when its `naming` setting is left unset. Its older names (`method`, `status`, `route`) remain available to applications that already query them, by setting `naming` to `legacy`.
 
@@ -103,6 +103,7 @@ On top of either, an application names what must never appear: field names, and 
 - A failed query's message is written with its placeholders in the place of its values, or with only the values of columns the application allows. The same holds for a value the database quotes in its own part of the message.
 - A stack carries no argument values by default, and never under the strict preset. Where an application turns them on, long values are cut, objects are shown as their class, and an argument the code marks as sensitive is written as `[redacted]`.
 - `fingerprint`, when present, is 16 lowercase hex characters that group the same failure. It comes from the exception class, the file relative to the application's root and the function, and never from a line number.
+- On a browser line `fingerprint` has the same form but its own recipe: the error class, the error type, and the file and function of the first frame of the app's own code, or the message with its variable parts removed. The message goes in only where the line may carry it, since a hash of it can be checked against a guess. The two are compared only within one kind of line.
 
 ## 7. Alerts
 

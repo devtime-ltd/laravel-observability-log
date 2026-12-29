@@ -717,7 +717,7 @@ Then add the agent to your layout:
 </head>
 ```
 
-The directive inlines a ~1.5 KB (gzipped) script and the config it needs. It exposes `window.observability` (`track`, `pageview`, `flush`, `captureError`) so a page with no build step can send entries:
+The directive inlines a ~2 KB (gzipped) script and the config it needs. It exposes `window.observability` (`track`, `pageview`, `flush`, `captureError`) so a page with no build step can send entries:
 
 ```html
 <button onclick="observability.track('copy', { field: 'countryCode' })">Copy</button>
@@ -784,15 +784,19 @@ The agent emits the first pageview itself on `init()`, then one per `pageview()`
 | --- | --- | --- |
 | `channel` | `env('OBSERVABILITY_LOG_CLIENT_CHANNEL')` | On/off switch. Does not inherit the top-level channel. |
 | `path` | `_observability` | Where the browser POSTs. Registered outside the `web` group: `sendBeacon` cannot set headers, so there is no session or CSRF. |
-| `middleware` | `['throttle:60,1']` | Applied to that route. |
+| `middleware` | `['throttle:60,1']` | Applied to the posts. A browser's preflights get an allowance of their own, at the rate of the first numeric `throttle` listed here, or 60 a minute. |
 | `collect` | `['error', 'vital', 'action']` | Kinds accepted. |
 | `actions` | `[]` | Allowlist for custom action names. |
 | `sample_rate` | `1.0` | Fraction of vitals and pageviews the browser sends. Applied client-side, so a sampled-out entry costs no request. |
 | `max_body_bytes` | `8192` | Bodies over this are dropped before they are decoded. |
 | `max_entries` | `20` | Batches over this are truncated. |
+| `max_errors` | `10` | Most `client.error` entries one running page sends. The browser drops the rest without a request, and drops an error identical to the one it has just sent (same type, message and first stack frame), so an error thrown in a loop is sent once. |
 | `stack_max_bytes` | `4096` | Cap on a reported stack. |
 | `max_props` | `10` | Cap on action props. |
 | `prop_max_length` | `200` | Cap on each prop's string value. |
+| `allowed_origins` | `[]` | Other origins whose pages may post here. See [Reporting to another host](#reporting-to-another-host). |
+| `classify_errors` | `false` | Adds `error_class` and `fingerprint`. See [Error class and fingerprint](#error-class-and-fingerprint). |
+| `first_party_hosts` | `[]` | Hosts besides the page's own whose scripts count as yours when classifying. |
 
 Whatever it decides, the endpoint answers `204` with no body, so it cannot be used to probe what an app collects.
 
@@ -837,6 +841,49 @@ observeInertia(config, { traceId: (page) => page.props.traceId });
 Router events cannot read response headers, so share the trace ID from `HandleInertiaRequests::share()` and read it from the page props as above.
 
 Both the npm build and the inlined script come from one TypeScript source, and CI fails if the committed `resources/client.min.js` does not match a fresh build.
+
+### Reporting to another host
+
+A page served from one host can report to the API on another. List the page's origins, and give the agent the address:
+
+```php
+'client' => [
+    'allowed_origins' => ['https://app.example.com', 'https://*.example.com'],
+],
+```
+
+```blade
+@observabilityClient(['endpoint' => 'https://api.example.com/_observability'])
+```
+
+With the list empty, the default, the route looks at no origin and sends no headers of its own. With it set, a request from a listed origin is recorded and answered with `Access-Control-Allow-Origin` for that origin; one with no `Origin`, or the endpoint's own, is recorded as before; any other origin gets the usual empty 204 and nothing is recorded. The path also answers the browser's preflight. Credentials are never allowed, and the agent sends none to another host. A wildcard stands for exactly one label, and the list can also be given as one comma-separated string. A page on the endpoint's own host counts as same-origin whatever scheme the application believes it is served on. If the application's own CORS middleware covers the ingest path, its headers win.
+
+### Under a strict content security policy
+
+Where inline script is forbidden, load the agent as a file:
+
+```blade
+@observabilityClient(['external' => true])
+```
+
+This renders a deferred `<script src>` with the config in a data attribute. The file is served from `{client.path}/client.js` with a content hash in its address and a year's cache lifetime; the route exists while the client sensor is on.
+
+### Apps and other clients
+
+The ingest accepts a few optional fields on every entry, each validated and capped, and each logged only when sent: `platform` (`web`, `ios` or `android`), `app_version`, `app_build`, `update_id`, `os_version`, `device_model`, `screen`, `entry_id` (an id the app makes for the entry) and `occurred_at`. A batch may carry `sent_at` beside `entries`; when it does, `occurred_at` is corrected for the device's clock by the difference between `sent_at` and the time the server received the batch. The browser agent sends none of these. They have the same names whatever `naming` is set to. The strict preset leaves out `device_model` and `screen`, and keeps the others only in the form of a version, an id or a time. The throttle, the caps, the `collect` and `actions` lists, the field list and the deny lists apply as they do to a page. The deny list sees each value before its length limit cuts it, and a parameter named in `never.query_parameters` is blanked in `screen`, which may hold a route or a deep link.
+
+### Error class and fingerprint
+
+Off by default. With `client.classify_errors` on, each `client.error` entry gains:
+
+- `error_class`: `noise` (a bare "Script error.", ResizeObserver loop messages, an error whose top frame is a browser extension's), `chunk_load` (a lazy-loaded part of the app failed to load), `network` (a request failed, was aborted or timed out), `third_party` (the top frame is on a host that is neither the page's nor in `client.first_party_hosts`), or `app`.
+- `fingerprint`: 16 hex characters that stay the same for one error across builds. It is made from the class, the error type and the first frame of the app's own code (its file with content hashes removed, and its function name; line and column are left out). Where the function name is minified or missing, the message, with numbers, quoted text and ids removed, takes its place. A value the deny list refuses is left out of it.
+
+The fingerprint is a hash, so whoever can guess what went into it can check the guess. The message therefore goes in only when the line itself would keep the message: under the `strict` preset, or with a rule that removes it, the fingerprint is made without it, and errors that differ only in their message share one. A type the line would not keep is left out in the same way, and under `strict` so is the address of the page. The file and the function go in whatever the lists say. If `ClientSensor::message()` is given a closure, no list is known to keep the message, so with any field list or deny rule in force it is left out.
+
+The class is worked out before the field list and the deny list run, so it is right even when the page's address, `source` or the stack is then dropped. Both fields have the same names whatever `naming` is set to. This `fingerprint` is separate from the one [`exceptions.fingerprint`](#fingerprint) adds to `error.exception`, which is made from the PHP exception class, file and function: the two are not comparable, so group by line name as well as fingerprint.
+
+Together they make "a new error of the app's own" and "one error hit from many pages" things a monitor can count.
 
 ### Customising the entry
 
@@ -1036,7 +1083,7 @@ When a page calls an API on another origin, the browser applies the API's CORS s
 - **`allowed_headers`** must include `traceparent` if the client sends one. Laravel's default of `['*']` already allows it; a list that names headers has to name this one too. The API continues the trace only when `trace.accept` lists `traceparent`.
 - **`exposed_headers`** must include the name set in `trace.response_header`. Laravel's default is empty, so without this the header arrives but the client's code cannot read it.
 
-The package's own client ingest route needs none of this: the browser script that `@observabilityClient` renders posts to the host that served the page, and carries the trace id in the body.
+The package's own client ingest route needs none of this. The browser script carries the trace id in the body, and posts to the host that served the page unless it is given another; the route then answers with its own headers for the origins in [`client.allowed_origins`](#reporting-to-another-host), `traceparent` among those it allows.
 
 ## Field list
 
@@ -1063,7 +1110,7 @@ Off by default. With `fields.enforce` on, an entry keeps only the fields listed 
 
 - **`preset`** supplies the lists for the package's own entries.
   - `standard` is what the sensors emit by default, without URLs and paths, headers, route parameters, exception context and trace arguments. It keeps the route name and pattern. Add a URL back for one line with `'add' => ['http.request' => ['url.full', 'url.path']]`, which works for a browser line such as `client.error` too.
-  - `strict` is for applications where a log line must not point at a person or carry free text: no user id, IP, user agent, referrer, URL, path, query string, redirect target, exception message or slow query SQL. It keeps the route name and pattern, status, timings, counters, the exception class, file, line and stack. A `client.error` line loses its message and its `source`, and its stack is rewritten to the frames alone: the message is removed, and each frame keeps its function name and the name of its script file with the line and column (`at save (app.js:10:5)`), with no host, directory or query string. A frame whose address does not end in a script file, such as one from a script written into the page itself, has `inline` in place of the name. A frame in a form the package does not know is left out. The error's type is kept only when it looks like a class name, `viewport` only when it is a size (`390x844`), `page_id` only when it is at most 64 letters, digits, hyphens and underscores, and `trace_id` only when it is at most 128 of the same characters, as a page can send anything in them. With [`trace.mint`](#trace-context) on, `trace_id` has to be 32 lowercase hex characters and not all zeros.
+  - `strict` is for applications where a log line must not point at a person or carry free text: no user id, IP, user agent, referrer, URL, path, query string, redirect target, exception message or slow query SQL. It keeps the route name and pattern, status, timings, counters, the exception class, file, line and stack. A `client.error` line loses its message and its `source`, and its stack is rewritten to the frames alone: the message is removed, and each frame keeps its function name and the name of its script file with the line and column (`at save (app.js:10:5)`), with no host, directory or query string. A frame whose address does not end in a script file, such as one from a script written into the page itself, has `inline` in place of the name. A frame in a form the package does not know is left out. The error's type is kept only when it looks like a class name, `viewport` only when it is a size (`390x844`), `page_id`, `update_id` and `entry_id` only when they are at most 64 letters, digits, hyphens and underscores, `app_version`, `app_build` and `os_version` only when they look like a version or a commit hash, and `trace_id` only when it is at most 128 of the same characters, as a page can send anything in them. With [`trace.mint`](#trace-context) on, `trace_id` has to be 32 lowercase hex characters and not all zeros.
 - **`lines`** lists the fields for your own messages, and replaces the preset's list for a message it names. A nested field is written with a dot (`previous.class`). An integer key is an index and is left out of the path, in every rule and whether or not the array is a list: `clubs.id` reaches `['clubs' => [3 => ['id' => ...]]]`. PHP turns a numeric string key such as `'3'` into an integer, so it counts as one too.
 - **`add`** names extra fields for a message on top of whatever list it already has, so a field a hook adds to `http.request` can be kept without restating the preset's list.
 - **A key in `lines` or `add` may be a pattern** with `*`, for a hand-written message that carries a value (`'Payment refused: *'`). An exact key wins over a pattern, and the longest matching pattern wins over a shorter one.
@@ -1095,7 +1142,7 @@ Off by default. With `fields.enforce` on, an entry keeps only the fields listed 
 - **`fields`** and **`values`** apply to every line. An invalid pattern throws `InvalidDenyList` when the application boots, whichever mode `unlisted` is in. A valid one that cannot be run against a particular value counts as a hit for that value. Captured headers, trace ids and browser fields are checked before their byte limits cut them. A field that reads exactly `[redacted]` is not a hit by name, so captured headers such as `cookie` stay as they are. Names ignore case and read `-` as `_`, so `api_key` also covers `API-Key`. A name covers everything beneath it, whether written nested or with dots: `member` drops `['member' => ['name' => ...]]` and `member.name`. A name with dots matches at any depth and in both forms too, so `member.name` also drops the name from `['order' => ['member' => ['name' => ...]]]`. Patterns are checked against array keys too. Unless `naming` is `legacy`, `exception` covers every field an exception is flattened into, on `error.exception` and `client.error` lines as well. A name with an OpenTelemetry form and an older one is one of two sorts, [set out below](#which-names-cover-each-other).
 - **`values_except`** names fields the `values` patterns do not apply to, such as a message that may contain an email address. It covers everything beneath the field, and matches names as `fields` does, at any depth and [in either naming](#which-names-cover-each-other). The other rules still apply to those fields. It is set in the config only, not by a class in `use`. An entry reaches further than its name suggests: `exception.message` also exempts every field called `message`, at any depth on any line, and `path` also exempts `code.file.path`. The narrower the entry, the better.
 - **`lines`** drops fields from one kind of line only. The key is the line's name (`http.request`, `job.attempt`, or one of your own) and may use `*`. Every key that matches applies. Field names match as they do in `fields`, under either naming.
-- **`query_parameters`** keeps the parameter and replaces its value with `[redacted]`, in the fields `url`, `url.full`, `query_string`, `url.query`, `referer`, `referrer`, `redirect_to`, `from`, `to` and `source`, and in addresses quoted in the text of `message`, `exception.message`, `error_message`, `stack` and `exception.stacktrace`. These are matched by field name at any depth. No other field is read for addresses. Names ignore case, and `token` also covers `token[]` and `user[token]`. Blanking is not a violation, so it never throws.
+- **`query_parameters`** keeps the parameter and replaces its value with `[redacted]`, in the fields `url`, `url.full`, `query_string`, `url.query`, `referer`, `referrer`, `redirect_to`, `from`, `to`, `source` and `screen`, and in addresses quoted in the text of `message`, `exception.message`, `error_message`, `stack` and `exception.stacktrace`. These are matched by field name at any depth. No other field is read for addresses. Names ignore case, and `token` also covers `token[]` and `user[token]`. Blanking is not a violation, so it never throws.
 - **`use`** lists classes that supply `fields`, `values`, `lines` and `query_parameters`, added to your own entries. A class that does not exist or does not implement `Deny\DenyList` throws `InvalidDenyList` when the application boots.
 
 Every setting except `lines` is an array of non-empty strings, whatever its keys, and `lines` maps a line's name to such an array. Anything else, in the config or returned by a class, throws `InvalidDenyList` when the application boots.
