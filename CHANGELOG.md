@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.8.0] - 2026-12-29
+
+Everything added here is off until switched on: with an untouched config, entries are what 0.7.0 writes. The exceptions are the three fixes at the end.
+
+### Added
+
+- **Trace context** (`trace.mint`). The package makes a W3C trace id for each request, command and scheduled task, and a span id for each unit of work, so entries carry `trace_id`, `span_id`, `parent_span_id` and `started_at` and lay out as a tree. Queued jobs continue the trace of whatever dispatched them. An id from outside is ignored unless `trace.accept` lists `traceparent`; a `traceparent` header is sent only to hosts in `trace.propagate_to`; `trace.response_header` echoes the trace id to the client.
+- **Field list** (`fields`). With `enforce` on, an entry keeps only the fields listed for its message, including what hooks and Laravel's Context add, enforced on the channel so hand-written `Log::` lines there are held to it too. Two presets for the package's own entries, `standard` and `strict`; `lines` for your own messages; `shapes` for values that must match a pattern; `never` for field names and values that must not appear at all; `unlisted = throw` to fail a test on a stray field. `add` keeps extra fields on a message without restating its list, a key may be a pattern with `*` for hand-written messages that carry a value, and `scope = package` leaves records with no list alone so the list can be adopted in steps. `Support\EnforceFieldList` taps any other channel.
+- **Deny lists** (`fields.never`). `never.lines` drops a field from one kind of line, with or without `enforce`. `never.query_parameters` replaces the value of a named query string parameter with `[redacted]` in the package's URL and query string fields, and in addresses quoted in exception messages, browser error messages and stacks. `never.use` lists classes implementing `Deny\DenyList` that supply entries for all of these; `Deny\CommonSecrets` ships with the package and can be extended.
+- `never.values` patterns see a captured header, trace id or browser field before its byte limit cuts it. An invalid pattern stops the application booting, and one that cannot be run against a value counts as a hit for that value. Patterns are checked against array keys as well as values, and field names ignore case.
+- While a deny rule is set, an exception object in a hand-written line's context is written as an array of its class, message, code, file, line, trace without arguments and previous chain, or dropped where the field list is enforced.
+- The `standard` preset leaves out `url` and `path` (`url.full` and `url.path`) on every line, and keeps the route name and pattern. `fields.add` puts them back for a line.
+- **Identity slots** (`identity`). Optional `session_id` and `pseudonym_id`, supplied through `ObservabilityLog::identify()` and checked against a pattern.
+- **`session_id` refuses Laravel's own session id**, which is a credential, whether it comes through `identify()` or is already on a line.
+- **OpenTelemetry names** (`naming = otel`). Renames the fields that have a semantic convention name (`status` becomes `http.response.status_code`); `http.route` is the matched route's URI pattern. `service.name`, `service.version` and `deployment.environment.name` are stamped on every entry when set, under either naming.
+- **`ObservabilityLog::emit()` and `ObservabilityLog::alert()`.** Your own entries through the same pipeline as the sensors. An alert is a registered name (`alerts.names`) with the fields it may carry, written at `alerts.level` and marked `alert: true`.
+- **`observability:heartbeat`** writes `scheduler.heartbeat`, and with `--queue` a `queue.heartbeat` carrying the time its job waited. **`observability:test-alert`** writes `alert.test`.
+- `route_pattern` on `http.request` entries, when `fields.enforce` is on or `naming` is `otel`.
+- **`ObservabilityLog::fake()`** for an application's own tests: records every line the package would write, after the ids, names and lists are applied, with `assertLogged`, `assertNotLogged`, `assertNothingLogged`, `assertLoggedTimes`, `assertAlerted`, `assertNotAlerted` and `logged`.
+- `docs/convention.md`: the names, ids, presets and OpenTelemetry mapping, written so an application in another language can follow them.
+- `exceptions.report_first`. On, the exception sensor runs ahead of the application's own report callbacks, so one that returns `false` (as Laravel Cloud's error tracking does) cannot stop `error.exception` being written. Off by default: such a callback still decides, as before.
+- PHP 8.5 in the CI matrix.
+- `exceptions.trace_arg_names`. With `trace_args` on, keys each argument by its parameter name, so `fields.never.fields` can remove one by name.
+- `exceptions.fingerprint`. Adds `fingerprint` to `error.exception`: 16 hex characters from the exception class and the application file and function it came from, the same on every server and unchanged when line numbers move.
+- `exceptions.mask_query_bindings`. Writes a failed query's message with its placeholders instead of the bound values, on `error.exception`, `job.attempt` and `schedule.task`. Always on while `fields.enforce` is on.
+
+### Changed
+
+- With `exceptions.trace_args` on (it is off by default), arguments are cut down: a string over 200 bytes is cut (`exceptions.trace_arg_max_bytes`), an array keeps 10 items and three levels, a call keeps 50 arguments, an object is its class name, an Eloquent model its class and key, and an argument marked `#[\SensitiveParameter]` is `[redacted]`. Shorter strings, numbers and small arrays of them are written as before.
+- Under the `strict` preset with `fields.enforce` on, trace arguments are refused outright; `fields.add` can no longer bring them back.
+
+### Fixed
+
+- The string form of an exception's `trace` never carries argument values. It used PHP's `getTraceAsString()`, which includes the first characters of string arguments unless `zend.exception_ignore_args` is on, so an email address or token passed to a function could reach the log.
+- The exception sensor is registered when the exception handler was resolved before the package booted. It was silently skipped before, so an application in that position starts getting `error.exception` entries it never had.
+- A failing user lookup no longer costs the `http.request` or `error.exception` entry, which is written with `user_id` null. The lookup is skipped when the field list or a deny rule would drop `user_id` and no `extend` callback or `message` closure is set.
+
 ## [0.7.0] - 2026-08-15
 
 ### Breaking
