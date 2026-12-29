@@ -2,8 +2,12 @@
 
 namespace DevtimeLtd\LaravelObservabilityLog;
 
+use DevtimeLtd\LaravelObservabilityLog\Console\ExportCheckCommand;
+use DevtimeLtd\LaravelObservabilityLog\Console\ExportCommand;
+use DevtimeLtd\LaravelObservabilityLog\Console\ExportDaemonCommand;
 use DevtimeLtd\LaravelObservabilityLog\Console\HeartbeatCommand;
 use DevtimeLtd\LaravelObservabilityLog\Console\TestAlertCommand;
+use DevtimeLtd\LaravelObservabilityLog\Export\ExportHandler;
 use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
 use DevtimeLtd\LaravelObservabilityLog\Support\Identity;
 use DevtimeLtd\LaravelObservabilityLog\Support\TraceContext;
@@ -27,10 +31,16 @@ use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\JobQueued;
 use Illuminate\Queue\Events\Looping;
+use Illuminate\Queue\Events\WorkerStopping;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
+use Laravel\Octane\Events\RequestTerminated;
+use Laravel\Octane\Events\TaskTerminated;
+use Laravel\Octane\Events\TickTerminated;
+use Monolog\Logger as MonologLogger;
 use Psr\Http\Message\RequestInterface;
 use Throwable;
 
@@ -55,12 +65,20 @@ class ObservabilityLogServiceProvider extends ServiceProvider
             __DIR__.'/../config/observability-log.php' => config_path('observability-log.php'),
         ], 'observability-log');
 
+        $this->registerExportDriver();
+
         $this->registerClientSensor();
 
         $this->registerExceptionSensor();
 
         if ($this->app->runningInConsole()) {
-            $this->commands([HeartbeatCommand::class, TestAlertCommand::class]);
+            $this->commands([
+                HeartbeatCommand::class,
+                TestAlertCommand::class,
+                ExportDaemonCommand::class,
+                ExportCommand::class,
+                ExportCheckCommand::class,
+            ]);
         }
 
         Event::listen(JobQueued::class, [JobSensor::class, 'recordQueued']);
@@ -96,6 +114,32 @@ class ObservabilityLogServiceProvider extends ServiceProvider
         $this->registerSharedQueryListener();
 
         $this->app->booted(static fn () => FieldList::guardChannels());
+    }
+
+    private function registerExportDriver(): void
+    {
+        Log::extend(ExportHandler::DRIVER, fn ($app, array $config) => new MonologLogger(
+            $config['name'] ?? $app->environment(),
+            [ExportHandler::forChannel($config)],
+        ));
+
+        $flush = static function (): void {
+            ExportHandler::flushAll();
+        };
+
+        // Looping stops at the first listener to return a value, so this one is not deferred.
+        Event::listen(Looping::class, $flush);
+
+        $this->app->booted(static function () use ($flush): void {
+            Event::listen([
+                JobProcessed::class,
+                JobExceptionOccurred::class,
+                WorkerStopping::class,
+                RequestTerminated::class,
+                TaskTerminated::class,
+                TickTerminated::class,
+            ], $flush);
+        });
     }
 
     /**

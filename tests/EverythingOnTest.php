@@ -304,8 +304,8 @@ class EverythingOnTest extends TestCase
         $this->assertSame('postmark', $alert->context['provider']);
         $this->assertSame(3, $alert->context['count']);
 
-        $this->artisan('observability:heartbeat', ['--queue' => true])->assertSuccessful();
-        $this->artisan('observability:test-alert')->assertSuccessful();
+        $this->artisan('observability-log:heartbeat', ['--queue' => true])->assertSuccessful();
+        $this->artisan('observability-log:test-alert')->assertSuccessful();
 
         $this->assertNoInternalErrors();
         $this->assertSame([], $this->recordsWithMessage('error.exception'));
@@ -329,7 +329,7 @@ class EverythingOnTest extends TestCase
 
         $commands = array_column(array_map(fn (LogRecord $record) => $record->context, $this->recordsWithMessage('console.command')), 'command');
         sort($commands);
-        $this->assertSame(['observability:heartbeat', 'observability:test-alert'], $commands);
+        $this->assertSame(['observability-log:heartbeat', 'observability-log:test-alert'], $commands);
     }
 
     public function test_a_never_value_throws_under_throw(): void
@@ -389,6 +389,7 @@ class EverythingOnTest extends TestCase
         config(['observability-log' => require dirname(__DIR__).'/config/observability-log.php']);
         config([
             'observability-log.channel' => 'test-plain',
+            'observability-log.naming' => 'legacy',
             'logging.channels.test-plain' => ['driver' => 'monolog', 'handler' => TestHandler::class],
         ]);
 

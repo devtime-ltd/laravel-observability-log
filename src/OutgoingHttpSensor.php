@@ -4,6 +4,7 @@ namespace DevtimeLtd\LaravelObservabilityLog;
 
 use Closure;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
+use DevtimeLtd\LaravelObservabilityLog\Support\OutgoingAddress;
 use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
 use DevtimeLtd\LaravelObservabilityLog\Support\RequestContext;
 use DevtimeLtd\LaravelObservabilityLog\Support\TraceContext;
@@ -67,6 +68,11 @@ class OutgoingHttpSensor
     public static function message(Closure|string|null $message): void
     {
         self::$messageOverride = $message;
+    }
+
+    public static function capturesQueryString(): bool
+    {
+        return (bool) self::sensorConfig('capture_query_string', false);
     }
 
     public static function recordSending(RequestSending $event): void
@@ -248,7 +254,7 @@ class OutgoingHttpSensor
         $exception = $event->exception;
         $entry['exception'] = [
             'class' => get_class($exception),
-            'message' => $exception->getMessage(),
+            'message' => OutgoingAddress::clean(str_replace($event->request->url(), $entry['url'], $exception->getMessage())),
             'file' => $exception->getFile(),
             'line' => $exception->getLine(),
             'code' => $exception->getCode(),
@@ -267,8 +273,8 @@ class OutgoingHttpSensor
      */
     private static function buildCommonFields(ClientRequest $request): array
     {
-        $captureQuery = (bool) self::sensorConfig('capture_query_string', false);
-        $url = $request->url();
+        $captureQuery = self::capturesQueryString();
+        $url = OutgoingAddress::addressWithoutLogin($request->url());
         $parts = parse_url($url);
 
         $entry = [
@@ -346,7 +352,7 @@ class OutgoingHttpSensor
     private static function reportInternalError(Throwable $e): void
     {
         try {
-            Log::error('[OutgoingHttpSensor] '.QueryMessage::for($e));
+            Log::error('[OutgoingHttpSensor] '.OutgoingAddress::clean(QueryMessage::for($e)));
         } catch (Throwable) {
         }
     }

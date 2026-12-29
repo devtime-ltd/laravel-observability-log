@@ -1,5 +1,6 @@
 <?php
 
+use DevtimeLtd\LaravelObservabilityLog\Deny\DenyRules;
 use DevtimeLtd\LaravelObservabilityLog\OutgoingHttpSensor;
 use GuzzleHttp\Psr7\Request as PsrRequest;
 use GuzzleHttp\Psr7\Response as PsrResponse;
@@ -22,7 +23,24 @@ function clientResponse(int $status, string $body = ''): ClientResponse
     return new ClientResponse(new PsrResponse($status, [], $body));
 }
 
+function outgoingFailure(string $message): string
+{
+    config(['observability-log.outgoing_http.channel' => 'test', 'observability-log.naming' => 'otel']);
+    $written = null;
+    $channel = Mockery::mock();
+    $channel->shouldReceive('log')->andReturnUsing(function ($level, $name, $context) use (&$written) {
+        $written = $context['exception.message'];
+    });
+    Log::shouldReceive('channel')->with('test')->andReturn($channel);
+
+    $request = clientRequest('GET', 'https://api.example.com/users');
+    OutgoingHttpSensor::recordConnectionFailed(new ConnectionFailed($request, new ConnectionException($message)));
+
+    return $written;
+}
+
 beforeEach(function () {
+    DenyRules::flush();
     OutgoingHttpSensor::using(null);
     OutgoingHttpSensor::extend(null);
     OutgoingHttpSensor::message(null);
@@ -196,6 +214,60 @@ describe('query string handling', function () {
     });
 });
 
+it('never writes a user or password from the address', function (string $naming, bool $capture) {
+    config([
+        'observability-log.naming' => $naming,
+        'observability-log.outgoing_http.channel' => 'test',
+        'observability-log.outgoing_http.capture_query_string' => $capture,
+    ]);
+    $written = [];
+    $channel = Mockery::mock();
+    $channel->shouldReceive('log')->andReturnUsing(function ($level, $name, $context) use (&$written) {
+        $written[] = $context;
+    });
+    Log::shouldReceive('channel')->with('test')->andReturn($channel);
+
+    foreach (['jane:hunter2@', 'jane@', 'jane:p%40ss@'] as $login) {
+        $request = clientRequest('GET', "https://{$login}api.example.com:8443/v1/a@b?to=c@d");
+        OutgoingHttpSensor::recordSending(new RequestSending($request));
+        OutgoingHttpSensor::recordReceived(new ResponseReceived($request, clientResponse(200)));
+        OutgoingHttpSensor::recordConnectionFailed(new ConnectionFailed($request, new ConnectionException("Failed for {$request->url()}")));
+    }
+
+    $address = 'https://api.example.com:8443/v1/a@b'.($capture ? '?to=c@d' : '');
+
+    expect($written)->toHaveCount(6);
+
+    foreach ($written as $entry) {
+        expect($entry[$naming === 'otel' ? 'url.full' : 'url'])->toBe($address)
+            ->and($entry[$naming === 'otel' ? 'server.address' : 'host'])->toBe('api.example.com')
+            ->and($entry['exception.message'] ?? $entry['exception']['message'] ?? "Failed for {$address}")->toBe("Failed for {$address}")
+            ->and(json_encode($entry))->not->toContain('jane');
+    }
+})->with(['otel', 'legacy'])->with(['query left out' => false, 'query captured' => true]);
+
+it('never writes a login from an address with no scheme, or another one', function (string $address, bool $capture) {
+    config([
+        'observability-log.outgoing_http.channel' => 'test',
+        'observability-log.outgoing_http.capture_query_string' => $capture,
+    ]);
+    $written = [];
+    $channel = Mockery::mock();
+    $channel->shouldReceive('log')->andReturnUsing(function ($level, $name, $context) use (&$written) {
+        $written[] = $context;
+    });
+    Log::shouldReceive('channel')->with('test')->andReturn($channel);
+    $request = clientRequest('GET', $address);
+
+    OutgoingHttpSensor::recordSending(new RequestSending($request));
+    OutgoingHttpSensor::recordConnectionFailed(new ConnectionFailed($request, new ConnectionException("cURL error 1: unsupported for {$request->url()}")));
+
+    expect($written)->toHaveCount(1)
+        ->and($written[0]['url'])->toContain('h.test')
+        ->and(json_encode($written))->not->toContain('PASSW')
+        ->and(str_contains(json_encode($written), 'k=1'))->toBe($capture);
+})->with(['u:PASSW@h.test/a?k=1', '//u:PASSW@h.test/a?k=1', 'ftp://u:PASSW@h.test/a?k=1', 'u:PASSW@h.test:8080/a@b?k=1'])->with(['query left out' => false, 'query captured' => true]);
+
 describe('connection failed', function () {
     it('emits exception, no status, at failed_level', function () {
         config(['observability-log.outgoing_http.channel' => 'test']);
@@ -218,6 +290,41 @@ describe('connection failed', function () {
         $request = clientRequest('GET', 'https://api.example.com/users');
         OutgoingHttpSensor::recordSending(new RequestSending($request));
         OutgoingHttpSensor::recordConnectionFailed(new ConnectionFailed($request, new ConnectionException('connection refused')));
+    });
+
+    it('removes the query string and fragment of an address in the message', function (string $message, string $expected) {
+        expect(outgoingFailure($message))->toBe($expected);
+    })->with([
+        'as the client writes it' => [
+            'cURL error 7: Failed to connect (see https://curl.haxx.se/libcurl/c/libcurl-errors.html) for https://api.example.com/v1?api_key=secret&token=secret',
+            'cURL error 7: Failed to connect (see https://curl.haxx.se/libcurl/c/libcurl-errors.html) for https://api.example.com/v1',
+        ],
+        'several, with text after' => ['HTTP://a.example/x?k=secret failed, then https://b.example?k=secret#frag failed', 'HTTP://a.example/x failed, then https://b.example failed'],
+        'a fragment alone' => ['no route to https://a.example/x#token=secret', 'no route to https://a.example/x'],
+        'in quotes, with escaped slashes' => ['{"next":"https:\/\/jane:pw@a.example\/x?k=secret","n":1} and `https://b.example/y?k=secret`', '{"next":"https:\/\/a.example\/x","n":1} and `https://b.example/y`'],
+        'an email address after an address' => ['"https://a.example","jane@example.com"', '"https://a.example","jane@example.com"'],
+        'no address' => ['Refused. Why? See #4', 'Refused. Why? See #4'],
+    ]);
+
+    it('keeps the address in the message when capture_query_string is true, with listed parameters blanked', function () {
+        config([
+            'observability-log.outgoing_http.capture_query_string' => true,
+            'observability-log.fields.never.query_parameters' => ['token'],
+        ]);
+
+        expect(outgoingFailure('Failed for https://api.example.com/v1?page=2&token=secret'))
+            ->toBe('Failed for https://api.example.com/v1?page=2&token=[redacted]');
+    });
+
+    it('removes the query string from a failure of its own', function () {
+        config(['observability-log.outgoing_http.channel' => 'test']);
+        $channel = Mockery::mock();
+        $channel->shouldReceive('log')->andThrow(new RuntimeException('Cannot write https://logs.example.com/in?key=secret'));
+        Log::shouldReceive('channel')->with('test')->andReturn($channel);
+        Log::shouldReceive('error')->once()->with('[OutgoingHttpSensor] Cannot write https://logs.example.com/in');
+
+        $request = clientRequest('GET', 'https://api.example.com/users');
+        OutgoingHttpSensor::recordConnectionFailed(new ConnectionFailed($request, new ConnectionException('refused')));
     });
 
     it('still emits when no RequestSending fired first, without duration_ms', function () {

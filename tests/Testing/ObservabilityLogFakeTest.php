@@ -55,7 +55,7 @@ describe('capture', function () {
         });
 
         $this->get('/work')->assertOk();
-        Artisan::call('observability:heartbeat');
+        Artisan::call('observability-log:heartbeat');
 
         $fake->assertLogged('http.request', fn (array $entry) => $entry['status'] === 200);
         $fake->assertLogged('http.outgoing');

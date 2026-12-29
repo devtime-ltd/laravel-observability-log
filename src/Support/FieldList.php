@@ -4,6 +4,7 @@ namespace DevtimeLtd\LaravelObservabilityLog\Support;
 
 use DevtimeLtd\LaravelObservabilityLog\Deny\DenyRules;
 use DevtimeLtd\LaravelObservabilityLog\Deny\QueryString;
+use DevtimeLtd\LaravelObservabilityLog\Export\GuardsItself;
 use DevtimeLtd\LaravelObservabilityLog\ObservabilityLog;
 use DevtimeLtd\LaravelObservabilityLog\Support\Presets\Standard;
 use DevtimeLtd\LaravelObservabilityLog\Support\Presets\Strict;
@@ -50,7 +51,7 @@ class FieldList
         'http.outgoing' => ['outgoing_http', 'message'],
         'client.error' => ['client', 'messages.error'],
         'client.vital' => ['client', 'messages.vital'],
-        'client.event' => ['client', 'messages.event'],
+        'client.action' => ['client', 'messages.action'],
         'client.pageview' => ['client', 'messages.pageview'],
     ];
 
@@ -74,7 +75,16 @@ class FieldList
     private const QUERY_FIELDS = ['query_string', 'url.query'];
 
     /** @var list<string> */
-    private const TEXT_FIELDS = ['message', 'error_message', 'stack'];
+    private const TEXT_FIELDS = ['message', 'error_message', 'stack', 'exception.stacktrace'];
+
+    /** @var array<string, string> where an exception object keeps the parts that have a field of their own */
+    private const EXCEPTION_OBJECT = [
+        'exception.type' => 'exception.class',
+        'exception.stacktrace' => 'exception.trace',
+        'code.file.path' => 'exception.file',
+        'code.line.number' => 'exception.line',
+        Naming::EXCEPTION_CODE => 'exception.code',
+    ];
 
     private const NORMALISE_DEPTH = 16;
 
@@ -106,6 +116,11 @@ class FieldList
     public static function enforcing(): bool
     {
         return (bool) config('observability-log.fields.enforce', false);
+    }
+
+    public static function strict(): bool
+    {
+        return self::enforcing() && config('observability-log.fields.preset') === 'strict';
     }
 
     public static function isInternal(string $message): bool
@@ -215,7 +230,7 @@ class FieldList
         self::$guarded ??= new WeakMap;
 
         foreach ($handlers as $handler) {
-            if (isset(self::$guarded[$handler])) {
+            if ($handler instanceof GuardsItself || isset(self::$guarded[$handler])) {
                 continue;
             }
 
@@ -273,7 +288,7 @@ class FieldList
         }
 
         // Where the list applies in full, dropThrowables() removes them below.
-        $fields = self::normalise($fields, 0, (! $enforcing || $untouched) && DenyRules::any());
+        $fields = self::normalise($fields, 0, (! $enforcing || $untouched) && self::checksValues());
 
         $parameters = DenyRules::queryParameters();
 
@@ -282,8 +297,9 @@ class FieldList
         }
 
         $forbidden = [];
-        $names = DenyRules::fields() + DenyRules::fieldsFor($message, $kind);
-        $fields = self::deny($fields, '', $names, DenyRules::values(), $forbidden);
+        $names = self::deniedNames($message, $kind);
+        $kindOfLine = $kind ?? self::kindFor($message);
+        $fields = self::deny($fields, '', $names, DenyRules::values(), $forbidden, except: self::exceptedNames($message, $kind));
 
         if ($forbidden !== [] && $throw) {
             throw new ForbiddenField($message, array_values(array_unique($forbidden)));
@@ -297,14 +313,18 @@ class FieldList
             $fields = self::dropThrowables($fields, '', $unlisted);
         }
 
-        $shapes = self::shapes();
+        $shapes = self::shapes($kindOfLine);
+
+        if (isset($shapes[ClientAction::OLD_FIELD]) && $kindOfLine === ClientAction::LINE) {
+            $shapes[ClientAction::FIELD] ??= $shapes[ClientAction::OLD_FIELD];
+        }
 
         if ($shapes !== []) {
             $fields = self::checkShapes($fields, '', $shapes, $unlisted);
         }
 
         if ($enforcing && ! $untouched) {
-            $tree = self::treeFor($own);
+            $tree = self::treeFor($message, $own);
             $dropped = [];
             $fields = self::checkAlwaysValues(self::allowTop($fields, $tree, $dropped));
             $unlisted = array_merge($unlisted, self::unexpected($message, $dropped));
@@ -317,12 +337,73 @@ class FieldList
         return $fields;
     }
 
+    /**
+     * What is denied or fails its shape here is dropped even under "throw": the values come from the settings, not from the line.
+     *
+     * @param  array<array-key, mixed>  $attributes
+     * @return array<string, mixed>
+     */
+    public static function filterResource(string $message, array $attributes, ?string $kind = null): array
+    {
+        $dropped = [];
+
+        $attributes = self::deny(
+            $attributes,
+            '',
+            self::deniedNames($message, $kind),
+            DenyRules::values(),
+            $dropped,
+            except: self::exceptedNames($message, $kind),
+        );
+
+        return self::checkShapes($attributes, '', self::shapes(), $dropped);
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private static function deniedNames(string $message, ?string $kind): array
+    {
+        $kind ??= self::kindFor($message);
+
+        return self::onLine(DenyRules::fields() + DenyRules::fieldsFor($message, $kind), $kind);
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private static function exceptedNames(string $message, ?string $kind): array
+    {
+        return self::onLine(DenyRules::valuesExcept(), $kind ?? self::kindFor($message));
+    }
+
+    /**
+     * @param  array<string, true>  $names
+     * @return array<string, true>
+     */
+    private static function onLine(array $names, ?string $kind): array
+    {
+        if (isset($names[ClientAction::OLD_FIELD]) && $kind === ClientAction::LINE) {
+            $names[ClientAction::FIELD] = true;
+        }
+
+        $here = Naming::within((string) $kind, '');
+
+        foreach (array_keys($names) as $name) {
+            if (str_starts_with($name, $here)) {
+                $names[Naming::within(Naming::ON_THIS_LINE, substr($name, strlen($here)))] = true;
+            }
+        }
+
+        return $names;
+    }
+
     /** False only when no value of this top-level field could be written on the line. */
     public static function couldKeep(string $message, string $field, string $kind): bool
     {
         $field = Naming::otel() ? Naming::translate($kind, $field) : $field;
 
-        if (self::denied('', $field, DenyRules::fields() + DenyRules::fieldsFor($message, $kind))) {
+        if (self::denied('', $field, self::deniedNames($message, $kind))) {
             return false;
         }
 
@@ -333,7 +414,7 @@ class FieldList
         $own = self::ownList($message);
 
         return ($own === null && config('observability-log.fields.scope') === 'package')
-            || self::nodeFor(self::treeFor($own), $field) !== null;
+            || self::nodeFor(self::treeFor($message, $own), $field) !== null;
     }
 
     /**
@@ -341,7 +422,7 @@ class FieldList
      */
     public static function listFor(string $message): array
     {
-        return array_values(array_unique(array_merge(self::baseList(), self::ownList($message) ?? [])));
+        return array_values(array_unique(array_merge(self::baseList(self::kindFor($message)), self::ownList($message) ?? [])));
     }
 
     /**
@@ -350,9 +431,7 @@ class FieldList
     public static function ownList(string $message): ?array
     {
         $kind = self::kindFor($message);
-        $patterns = $kind === null;
-
-        $list = self::lookup(config('observability-log.fields.lines'), $message, $patterns);
+        $list = self::configuredList('lines', $message, $kind);
 
         if ($list === null && $kind !== null) {
             $preset = self::presetList($kind);
@@ -362,19 +441,51 @@ class FieldList
             $list = array_key_exists($message, $alerts) ? $alerts[$message] : null;
         }
 
-        $added = self::lookup(config('observability-log.fields.add'), $message, $patterns);
+        $added = self::configuredList('add', $message, $kind);
 
         if ($list === null && $added === null) {
             return null;
         }
 
-        $list = array_values(array_filter(array_merge($list ?? [], $added ?? []), static fn ($field) => is_string($field) && $field !== ''));
+        return self::inEitherNaming([...$list ?? [], ...$added ?? []], $kind);
+    }
+
+    /**
+     * The fields as they are written, with the names they have on this kind of line.
+     *
+     * @param  array<array-key, mixed>  $list
+     * @return list<string>
+     */
+    private static function inEitherNaming(array $list, ?string $kind): array
+    {
+        $list = array_values(array_filter($list, static fn ($field) => is_string($field) && $field !== ''));
+
+        if ($kind === ClientAction::LINE && in_array(ClientAction::OLD_FIELD, $list, true)) {
+            $list[] = ClientAction::FIELD;
+        }
+
+        if (in_array(Naming::OLD_EXCEPTION_CODE, $list, true)) {
+            $list[] = Naming::EXCEPTION_CODE;
+        }
 
         if ($kind !== null && Naming::otel()) {
             $list = array_merge($list, array_map(static fn (string $field) => Naming::translate($kind, $field), $list));
         }
 
         return array_values(array_unique($list));
+    }
+
+    /**
+     * @return array<array-key, mixed>|null
+     */
+    private static function configuredList(string $key, string $message, ?string $kind): ?array
+    {
+        $map = config('observability-log.fields.'.$key);
+        $list = self::lookup($map, $message, $kind === null);
+
+        return $list === null && $kind === ClientAction::LINE && $message === ClientAction::LINE
+            ? self::lookup($map, ClientAction::OLD_LINE, false)
+            : $list;
     }
 
     /**
@@ -404,6 +515,12 @@ class FieldList
         }
 
         return $best === null ? null : $map[$best];
+    }
+
+    /** Whether an older exception name is a field of the line itself, as the class of a job is. */
+    private static function isOwnField(string $field, ?string $kind): bool
+    {
+        return $kind !== 'error.exception' && in_array($field, Naming::OLDER_EXCEPTION_NAMES, true) && in_array($field, Standard::emitted()[$kind] ?? [], true);
     }
 
     private static function checksValues(): bool
@@ -458,7 +575,9 @@ class FieldList
     public static function kindFor(string $message): ?string
     {
         foreach (self::MESSAGE_KEYS as $kind => [$section, $key]) {
-            $configured = config('observability-log.'.$section.'.'.$key);
+            $configured = $kind === ClientAction::LINE
+                ? ClientAction::message()
+                : config('observability-log.'.$section.'.'.$key);
 
             if ((is_string($configured) && $configured !== '' ? $configured : $kind) === $message) {
                 return $kind;
@@ -485,22 +604,22 @@ class FieldList
     /**
      * @return list<string>
      */
-    private static function baseList(): array
+    private static function baseList(?string $kind): array
     {
         $always = config('observability-log.fields.always');
 
         $base = array_values(array_filter(self::ALWAYS, static fn (string $field) => ! in_array($field, Identity::SLOTS, true) || Identity::enabled($field)));
 
-        return array_merge($base, is_array($always) ? array_values(array_filter($always, 'is_string')) : []);
+        return array_merge($base, self::inEitherNaming(is_array($always) ? $always : [], $kind));
     }
 
     /**
      * @param  list<string>|null  $own
      * @return array<string, mixed>
      */
-    private static function treeFor(?array $own): array
+    private static function treeFor(string $message, ?array $own): array
     {
-        return self::compile(array_values(array_unique(array_merge(self::baseList(), $own ?? []))));
+        return self::compile(array_values(array_unique(array_merge(self::baseList(self::kindFor($message)), $own ?? []))));
     }
 
     /**
@@ -631,7 +750,11 @@ class FieldList
             $fullPath = self::pathTo($path, $key);
 
             if (is_string($key) && isset($shapes[$fullPath])) {
-                if (! self::shapeMatches($value, $shapes[$fullPath])) {
+                $checked = $fullPath === 'exception.trace' && is_array($value) && array_filter($value, is_string(...)) === $value
+                    ? implode("\n", $value)
+                    : $value;
+
+                if (! self::shapeMatches($checked, $shapes[$fullPath])) {
                     unset($fields[$key]);
                     $unlisted[] = $fullPath;
                 }
@@ -655,7 +778,7 @@ class FieldList
 
     private static function shapeMatches(mixed $value, string $pattern): bool
     {
-        return is_string($value) && @preg_match($pattern, $value) === 1;
+        return is_scalar($value) && @preg_match($pattern, (string) $value) === 1;
     }
 
     /** Blanks the listed query parameters when the field holds a URL, a query string or message text. */
@@ -676,7 +799,7 @@ class FieldList
         return match (true) {
             in_array($pair, self::URL_FIELDS, true), in_array($name, self::URL_FIELDS, true) => QueryString::blankUrl($value, $parameters),
             in_array($pair, self::QUERY_FIELDS, true), in_array($name, self::QUERY_FIELDS, true) => QueryString::blank($value, $parameters),
-            in_array($name, self::TEXT_FIELDS, true) => QueryString::blankText($value, $parameters),
+            in_array($pair, self::TEXT_FIELDS, true), in_array($name, self::TEXT_FIELDS, true) => QueryString::blankText($value, $parameters),
             default => $value,
         };
     }
@@ -701,9 +824,17 @@ class FieldList
         return $fields;
     }
 
-    public static function deniesValue(string $value): bool
+    /** @param  string  $field  the field that holds the value, where a line of this kind may except it */
+    public static function deniesValue(string $value, string $field = '', ?string $kind = null): bool
     {
-        return self::hitsAny(DenyRules::values(), $value);
+        if (! self::hitsAny(DenyRules::values(), $value)) {
+            return false;
+        }
+
+        $names = $field === '' ? [] : self::onLine(DenyRules::valuesExcept(), $kind);
+
+        return ! self::denied('', $field, $names)
+            && ! self::denied('', Naming::otel() ? Naming::translate((string) $kind, $field) : $field, $names);
     }
 
     /**
@@ -723,8 +854,9 @@ class FieldList
 
     /**
      * @param  array<string, true>  $names
+     * @param  bool  $inException  whether the key belongs to an exception
      */
-    private static function denied(string $path, string $key, array $names): bool
+    private static function denied(string $path, string $key, array $names, bool $inException = false): bool
     {
         if ($names === []) {
             return false;
@@ -733,14 +865,14 @@ class FieldList
         $key = DenyRules::fold($key);
         $prefix = $path === '' ? '' : DenyRules::fold($path).'.';
 
-        if (self::named($prefix.$key, $names)) {
+        if (self::named($prefix.$key, $names, self::isExceptionAbove($key, $inException))) {
             return true;
         }
 
         for ($dot = strpos($key, '.'); $dot !== false; $dot = strpos($key, '.', $dot + 1)) {
             $parent = $prefix.substr($key, 0, $dot);
 
-            if (self::named($parent, $names) && ! Naming::sharesPrefix($key, $parent)) {
+            if (self::named($parent, $names, self::isExceptionAbove(substr($key, 0, $dot), $inException)) && ! Naming::sharesPrefix($key, $parent)) {
                 return true;
             }
         }
@@ -751,11 +883,43 @@ class FieldList
     /**
      * @param  array<string, true>  $names
      */
-    private static function named(string $path, array $names): bool
+    private static function named(string $path, array $names, bool $inException): bool
     {
-        $dot = strrpos($path, '.');
+        for ($end = $path; ; $end = substr($end, $dot + 1)) {
+            if (isset($names[$end]) || isset($names[Naming::within(Naming::ON_THIS_LINE, $end)])) {
+                return true;
+            }
 
-        return isset($names[$path]) || ($dot !== false && isset($names[substr($path, $dot + 1)]));
+            if (($dot = strpos($end, '.')) === false) {
+                return $inException && isset($names[Naming::within(Naming::IN_EXCEPTION, $end)]);
+            }
+        }
+    }
+
+    /** Whether what holds the last part of a dotted key is an exception. */
+    private static function isExceptionAbove(string $key, bool $inException): bool
+    {
+        foreach (array_slice(explode('.', $key), 0, -1) as $segment) {
+            $inException = self::isExceptionUnder($segment, $inException);
+        }
+
+        return $inException;
+    }
+
+    private static function isExceptionUnder(string $segment, bool $inException): bool
+    {
+        $segment = DenyRules::fold($segment);
+
+        return $segment === 'exception' || ($segment === 'previous' && $inException);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $value
+     */
+    private static function holdsException(int|string $key, array $value, bool $inException): bool
+    {
+        return self::isExceptionAbove(is_int($key) ? '' : $key.'.', $inException)
+            || array_diff(Naming::OLDER_EXCEPTION_NAMES, array_keys($value)) === [];
     }
 
     /**
@@ -763,9 +927,11 @@ class FieldList
      * @param  array<string, true>  $names
      * @param  list<string>  $patterns
      * @param  list<string>  $forbidden
+     * @param  bool  $inException  whether the fields are those of an exception
+     * @param  array<string, true>  $except  the fields the patterns do not apply to
      * @return array<array-key, mixed>
      */
-    private static function deny(array $fields, string $path, array $names, array $patterns, array &$forbidden): array
+    private static function deny(array $fields, string $path, array $names, array $patterns, array &$forbidden, bool $inException = false, array $except = []): array
     {
         if ($names === [] && $patterns === []) {
             return $fields;
@@ -775,15 +941,16 @@ class FieldList
 
         foreach ($fields as $key => $value) {
             $fullPath = self::pathTo($path, $key);
+            $checked = is_string($key) && self::denied($path, $key, $except, $inException) ? [] : $patterns;
 
-            if (is_string($key) && self::hitsAny($patterns, $key)) {
+            if (is_string($key) && self::hitsAny($checked, $key)) {
                 unset($fields[$key]);
                 $forbidden[] = $path === '' ? '(key)' : $path.'.(key)';
 
                 continue;
             }
 
-            if (is_string($key) && $value !== RequestContext::REDACTED && self::denied($path, $key, $names)) {
+            if (is_string($key) && $value !== RequestContext::REDACTED && self::denied($path, $key, $names, $inException)) {
                 unset($fields[$key]);
                 $forbidden[] = $fullPath;
 
@@ -791,12 +958,12 @@ class FieldList
             }
 
             if (is_string($value) || is_int($value) || is_float($value) || is_bool($value)) {
-                if (self::hitsAny($patterns, (string) $value)) {
+                if (self::hitsAny($checked, (string) $value)) {
                     unset($fields[$key]);
                     $forbidden[] = $fullPath === '' ? '(value)' : $fullPath;
                 }
             } elseif (is_array($value)) {
-                $fields[$key] = self::deny($value, $fullPath, $names, $patterns, $forbidden);
+                $fields[$key] = self::deny($value, $fullPath, $names, $checked, $forbidden, self::holdsException($key, $value, $inException), $except);
             }
         }
 
@@ -923,7 +1090,7 @@ class FieldList
     /**
      * @return array<string, string>
      */
-    private static function shapes(): array
+    private static function shapes(?string $kind = null): array
     {
         $shapes = config('observability-log.fields.shapes');
 
@@ -932,14 +1099,46 @@ class FieldList
         }
 
         $valid = array_filter($shapes, static fn ($pattern, $field) => is_string($field) && $field !== '' && is_string($pattern) && $pattern !== '', ARRAY_FILTER_USE_BOTH);
-        $expanded = $valid;
+        $current = self::inCurrentSpelling($valid);
+        $expanded = $valid + $current;
 
-        foreach ($valid as $field => $pattern) {
+        foreach ($current as $field => $pattern) {
+            if (self::isOwnField($field, $kind)) {
+                continue;
+            }
+
             foreach (Naming::aliases($field) as $alias) {
-                $expanded[$alias] ??= $pattern;
+                $holds = Naming::aliasHolds($field, $alias, $kind);
+
+                if ($holds) {
+                    $expanded[$alias] ??= $pattern;
+                }
+
+                if (isset(self::EXCEPTION_OBJECT[$alias]) && ($holds || in_array($field, Naming::OLDER_EXCEPTION_NAMES, true))) {
+                    $expanded[self::EXCEPTION_OBJECT[$alias]] ??= $pattern;
+                }
             }
         }
 
         return $expanded;
+    }
+
+    /**
+     * @param  array<string, string>  $shapes
+     * @return array<string, string>
+     */
+    private static function inCurrentSpelling(array $shapes): array
+    {
+        $current = [];
+
+        foreach ($shapes as $field => $pattern) {
+            if ($field !== Naming::OLD_EXCEPTION_CODE) {
+                $current[$field] = $pattern;
+            } elseif (! isset($shapes[Naming::EXCEPTION_CODE])) {
+                $current[Naming::EXCEPTION_CODE] = $pattern;
+            }
+        }
+
+        return $current;
     }
 }

@@ -22,6 +22,8 @@ class IntegrationTest extends TestCase
 {
     protected function defineEnvironment($app): void
     {
+        parent::defineEnvironment($app);
+
         $app['config']->set('observability-log.requests.channel', 'test-observability');
         $app['config']->set('observability-log.exceptions.channel', 'test-observability');
         $app['config']->set('observability-log.jobs.channel', 'test-observability');

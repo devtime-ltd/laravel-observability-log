@@ -7,7 +7,7 @@ use Illuminate\Console\Command;
 
 class TestAlertCommand extends Command
 {
-    protected $signature = 'observability:test-alert';
+    protected $signature = 'observability-log:test-alert';
 
     protected $description = 'Write the alert.test alert, to check a monitor end to end';
 

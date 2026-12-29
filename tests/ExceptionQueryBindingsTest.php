@@ -135,10 +135,10 @@ it('leaves other messages alone', function () {
     expect(reportedExceptionLine(new RuntimeException('is it ? yes'), MASKED)['message'])->toBe('is it ? yes');
 });
 
-it('cannot mask a value the driver quotes in its own message', function () {
+it('masks a value the driver quotes in its own message', function () {
     $e = mysqlFailure(['ann@example.com'], "Duplicate entry 'ann@example.com' for key 'members_email'");
 
-    expect(reportedExceptionLine($e, MASKED)['message'])->toContain("Duplicate entry 'ann@example.com'");
+    expect(reportedExceptionLine($e, MASKED)['message'])->toStartWith("Duplicate entry ? for key 'members_email' (Connection: mysql");
 });
 
 describe('a query that fails inside a job or a scheduled task', function () {

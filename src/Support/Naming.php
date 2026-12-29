@@ -35,6 +35,35 @@ class Naming
         'response_size' => 'http.response.body.size',
     ];
 
+    /** @var array<string, string> the page and the visitor of a browser line, whose other fields keep their names */
+    public const BROWSER = [
+        'url' => 'url.full',
+        'path' => 'url.path',
+        'user_agent' => 'user_agent.original',
+        'ip' => 'client.address',
+    ];
+
+    /** @var array<string, string> */
+    public const BROWSER_ERROR = self::BROWSER + [
+        'error_message' => 'exception.message',
+        'error_type' => 'exception.type',
+        'stack' => 'exception.stacktrace',
+    ];
+
+    /** What the browser agent sends as the type of a rejection that carries no error. It names the handler, not a class. */
+    private const HANDLER_TYPE = 'UnhandledRejection';
+
+    /** @var array<string, array<string, string>> the request and browser fields each kind of line renames */
+    private const REQUEST_FIELDS = [
+        'http.request' => self::REQUEST,
+        'http.outgoing' => self::OUTGOING,
+        'error.exception' => self::REQUEST,
+        'client.error' => self::BROWSER_ERROR,
+        'client.vital' => self::BROWSER,
+        'client.action' => self::BROWSER,
+        'client.pageview' => self::BROWSER,
+    ];
+
     /** @var array<string, string> */
     public const EXCEPTION = [
         'class' => 'exception.type',
@@ -43,14 +72,39 @@ class Naming
         'line' => 'code.line.number',
     ];
 
-    public const EXCEPTION_CODE = 'laravel.exception.code';
+    public const EXCEPTION_CODE = 'php.exception.code';
+
+    /** What 0.8.0 wrote, which an application's config may still name. */
+    public const OLD_EXCEPTION_CODE = 'laravel.exception.code';
+
+    /** @var array<string, string> what points at a person or holds an address or text. A rule that removes one removes both, on every line. A list that keeps one does not. */
+    public const SHARED = [
+        'user_id' => 'user.id',
+        'ip' => 'client.address',
+        'user_agent' => 'user_agent.original',
+        'url' => 'url.full',
+        'path' => 'url.path',
+        'query_string' => 'url.query',
+        'message' => 'exception.message',
+        'response_size' => 'http.response.body.size',
+        'route_pattern' => 'http.route',
+    ];
+
+    /** The scope of an exception's own fields. */
+    public const IN_EXCEPTION = 'exception';
+
+    /** The scope of the line being read, once its kind is known. */
+    public const ON_THIS_LINE = 'line';
+
+    /** @var list<string> the parts of an exception under their older names */
+    public const OLDER_EXCEPTION_NAMES = ['class', 'message', 'file', 'line', 'code', 'trace'];
 
     /** @var list<string> */
     public const NESTED_EXCEPTION_KINDS = ['job.attempt', 'schedule.task', 'http.outgoing'];
 
     public static function otel(): bool
     {
-        return config('observability-log.naming') === 'otel';
+        return config('observability-log.naming') !== 'legacy';
     }
 
     /**
@@ -71,12 +125,11 @@ class Naming
      */
     public static function map(string $kind): array
     {
-        return match ($kind) {
-            'http.request' => self::REQUEST,
-            'http.outgoing' => self::OUTGOING,
-            'error.exception' => self::EXCEPTION + ['trace' => 'exception.stacktrace', 'code' => self::EXCEPTION_CODE] + self::REQUEST,
-            default => [],
-        };
+        $exception = $kind === 'error.exception'
+            ? self::EXCEPTION + ['trace' => 'exception.stacktrace', 'code' => self::EXCEPTION_CODE]
+            : [];
+
+        return $exception + (self::REQUEST_FIELDS[$kind] ?? []);
     }
 
     /**
@@ -86,7 +139,7 @@ class Naming
     {
         $pairs = [];
 
-        foreach (['http.request', 'http.outgoing', 'error.exception'] as $kind) {
+        foreach (array_keys(self::REQUEST_FIELDS) as $kind) {
             foreach (self::map($kind) as $legacy => $otel) {
                 $pairs[] = [$legacy, $otel];
             }
@@ -112,15 +165,62 @@ class Naming
     }
 
     /**
-     * The aliases of a field, and the flat names it becomes when it is a parent the otel naming takes apart.
+     * The aliases of a field, each with the scope it holds in, and the flat names the field becomes when it is a parent the default names take apart.
      *
      * @return list<string>
      */
     public static function covers(string $field): array
     {
-        return $field === 'exception'
-            ? [$field, ...array_values(self::EXCEPTION), self::EXCEPTION_CODE]
-            : self::aliases($field);
+        if ($field === 'exception') {
+            return [$field, ...array_values(self::EXCEPTION), self::EXCEPTION_CODE];
+        }
+
+        if ($field === self::OLD_EXCEPTION_CODE) {
+            return [$field, ...self::covers(self::EXCEPTION_CODE)];
+        }
+
+        $names = [];
+
+        foreach (self::aliases($field) as $alias) {
+            $scopes = self::aliasScopes($field, $alias);
+
+            array_push($names, ...($scopes === [] ? [$alias] : array_map(static fn (string $scope) => self::within($scope, $alias), $scopes)));
+        }
+
+        return $names;
+    }
+
+    /**
+     * Where an alias of a field is that field: inside an exception, or on the kinds of line that rename it. Empty when it is so anywhere.
+     *
+     * @return list<string>
+     */
+    public static function aliasScopes(string $field, string $alias): array
+    {
+        if ($field === $alias || (self::SHARED[$field] ?? null) === $alias || (self::SHARED[$alias] ?? null) === $field) {
+            return [];
+        }
+
+        if (in_array($alias, self::OLDER_EXCEPTION_NAMES, true)) {
+            return ['error.exception', self::IN_EXCEPTION];
+        }
+
+        if (in_array($field, self::OLDER_EXCEPTION_NAMES, true)) {
+            return ['error.exception', ...self::NESTED_EXCEPTION_KINDS];
+        }
+
+        return array_keys(array_filter(
+            self::REQUEST_FIELDS,
+            static fn (array $map) => ($map[$field] ?? null) === $alias || ($map[$alias] ?? null) === $field,
+        ));
+    }
+
+    /** Whether an alias of a field is that field at the top of a line of this kind. */
+    public static function aliasHolds(string $field, string $alias, ?string $kind): bool
+    {
+        $scopes = self::aliasScopes($field, $alias);
+
+        return $scopes === [] || in_array($kind, $scopes, true);
     }
 
     /** True for a name like url.path beside the renamed field "url", which is its neighbour and not its parent. */
@@ -128,11 +228,17 @@ class Naming
     {
         $renamed = [];
 
-        foreach (['http.request', 'http.outgoing', 'error.exception'] as $kind) {
+        foreach (array_keys(self::REQUEST_FIELDS) as $kind) {
             $renamed += self::map($kind);
         }
 
         return isset($renamed[$prefix]) && in_array($name, $renamed, true);
+    }
+
+    /** How a deny list holds a name that counts only in one scope. */
+    public static function within(string $scope, string $name): string
+    {
+        return $scope.'>'.$name;
     }
 
     public static function translate(string $kind, string $field): string
@@ -187,6 +293,12 @@ class Naming
             }
 
             if ($key === 'trace' && $kind === 'error.exception' && ! is_string($value)) {
+                $out[$key] = $value;
+
+                continue;
+            }
+
+            if ($key === 'error_type' && $value === self::HANDLER_TYPE) {
                 $out[$key] = $value;
 
                 continue;

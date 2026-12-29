@@ -1,10 +1,10 @@
-export type Kind = "error" | "vital" | "event" | "pageview";
+export type Kind = "error" | "vital" | "action" | "pageview";
 
 export interface Config {
     /** Path the entries are POSTed to. */
     endpoint: string;
-    /** Kinds the server accepts. Anything else is dropped before it is sent. */
-    collect?: Kind[];
+    /** Kinds the server accepts. Anything else is dropped before it is sent. "event" is the older name for "action". */
+    collect?: (Kind | "event")[];
     /** Fraction of vitals and pageviews to send, 0 to 1. */
     sample?: number;
     /** Trace id of the request that rendered the page, so entries join to it. */
@@ -30,7 +30,7 @@ let pageId = "";
 let lastUrl = "";
 
 const collects = (kind: Kind): boolean =>
-    !!config && (!config.collect || config.collect.indexOf(kind) !== -1);
+    !!config && (!config.collect || config.collect.some((k) => k === kind || (k === "event" && kind === "action")));
 
 const sampled = (): boolean => Math.random() < (config?.sample ?? 1);
 
@@ -109,9 +109,9 @@ function transmit(body: string, blob: Blob | null): void {
     }
 }
 
-/** A named event from the allowlist the server was configured with. */
+/** A named action from the allowlist the server was configured with. */
 export function track(name: string, props?: Record<string, unknown>): void {
-    enqueue({ kind: "event", name, props });
+    enqueue({ kind: "action", name, props });
 }
 
 /** Call from an SPA router. The first one is reported as a full load. */

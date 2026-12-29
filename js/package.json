@@ -1,7 +1,7 @@
 {
     "name": "@devtime-ltd/observability-client",
     "version": "0.1.0",
-    "description": "Browser telemetry for devtime-ltd/laravel-observability-log: JS errors, Core Web Vitals, custom events and SPA pageviews.",
+    "description": "Browser telemetry for devtime-ltd/laravel-observability-log: JS errors, Core Web Vitals, custom actions and SPA pageviews.",
     "license": "MIT",
     "author": "Alun Davey",
     "repository": {

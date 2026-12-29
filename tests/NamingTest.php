@@ -153,7 +153,7 @@ describe('otel naming', function () {
             ->and($entry['exception.stacktrace'])->toBeString()
             ->and($entry['code.file.path'])->toBe(__FILE__)
             ->and($entry['code.line.number'])->toBeInt()
-            ->and($entry)->toHaveKey('laravel.exception.code')
+            ->and($entry)->toHaveKey('php.exception.code')
             ->not->toHaveKeys(['class', 'message', 'trace', 'file', 'line', 'code', 'exception.code']);
     });
 
@@ -180,7 +180,7 @@ describe('otel naming', function () {
             ->and($entry['exception.message'])->toBe('boom from job')
             ->and($entry['code.file.path'])->toBeString()
             ->and($entry['code.line.number'])->toBeInt()
-            ->and($entry['laravel.exception.code'])->toBe(0)
+            ->and($entry['php.exception.code'])->toBe(0)
             ->and($entry)->not->toHaveKey('exception')
             ->and($entry)->toHaveKeys(['class', 'queue', 'status', 'duration_ms']);
     });
@@ -209,7 +209,7 @@ describe('otel naming', function () {
             'exception.message' => 'm',
             'code.file.path' => 'f',
             'code.line.number' => 1,
-            'laravel.exception.code' => 7,
+            'php.exception.code' => 7,
         ]);
     });
 
@@ -231,8 +231,9 @@ describe('translate', function () {
             ->and(Naming::translate('error.exception', 'trace'))->toBe('exception.stacktrace')
             ->and(Naming::translate('error.exception', 'user_id'))->toBe('user.id')
             ->and(Naming::translate('job.attempt', 'exception.class'))->toBe('exception.type')
-            ->and(Naming::translate('job.attempt', 'exception.code'))->toBe('laravel.exception.code')
+            ->and(Naming::translate('job.attempt', 'exception.code'))->toBe('php.exception.code')
             ->and(Naming::translate('job.queued', 'class'))->toBe('class')
-            ->and(Naming::translate('client.error', 'url'))->toBe('url');
+            ->and(Naming::translate('client.error', 'url'))->toBe('url.full')
+            ->and(Naming::translate('client.error', 'host'))->toBe('host');
     });
 });

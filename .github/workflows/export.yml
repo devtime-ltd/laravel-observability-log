@@ -1,0 +1,55 @@
+name: Export
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  collector:
+    runs-on: ubuntu-latest
+    name: Collector
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: curl, sqlite3
+          coverage: none
+
+      - name: Install dependencies
+        run: |
+          composer require \
+            "illuminate/support:13.*" \
+            "illuminate/database:13.*" \
+            "illuminate/http:13.*" \
+            "orchestra/testbench:11.*" \
+            --no-interaction --no-update
+          composer update --prefer-dist --no-interaction
+
+      - name: Start the collector
+        run: |
+          mkdir -m 777 "$RUNNER_TEMP/collector"
+          docker run --detach --name collector \
+            --publish 127.0.0.1:4318:4318 \
+            --volume "$GITHUB_WORKSPACE/tests/Collector/config.yaml:/etc/otelcol/config.yaml:ro" \
+            --volume "$RUNNER_TEMP/collector:/out" \
+            otel/opentelemetry-collector:0.167.0
+          timeout 30 bash -c 'until curl --silent --output /dev/null http://127.0.0.1:4318; do sleep 1; done'
+
+      - name: Run the collector suite
+        # Pest 3 exits 0 when tests are skipped, even with --fail-on-skipped.
+        run: |
+          vendor/bin/pest --testsuite=Collector --log-junit "$RUNNER_TEMP/collector.xml"
+          ! grep '<skipped' "$RUNNER_TEMP/collector.xml"
+        env:
+          OTLP_COLLECTOR_URL: http://127.0.0.1:4318
+          OTLP_COLLECTOR_OUTPUT: ${{ runner.temp }}/collector/logs.jsonl
+
+      - name: Print the collector log
+        if: failure()
+        run: docker logs collector

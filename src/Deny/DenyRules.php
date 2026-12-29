@@ -2,6 +2,7 @@
 
 namespace DevtimeLtd\LaravelObservabilityLog\Deny;
 
+use DevtimeLtd\LaravelObservabilityLog\Support\ClientAction;
 use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
 use DevtimeLtd\LaravelObservabilityLog\Support\Naming;
 use Illuminate\Support\Str;
@@ -29,6 +30,7 @@ class DenyRules
         self::fields();
         self::values();
         self::queryParameters();
+        self::valuesExcept();
         self::lineMap(self::own('lines'), self::CONFIG.'.lines');
     }
 
@@ -98,12 +100,15 @@ class DenyRules
         }
 
         $kind ??= FieldList::kindFor($message);
+        $lineNames = array_filter([$message, $kind, $kind === ClientAction::LINE ? ClientAction::OLD_LINE : null], is_string(...));
         $names = [];
 
         foreach ($maps as $map) {
             foreach ($map as $line => $fields) {
-                if (Str::is($line, $message) || ($kind !== null && Str::is($line, $kind))) {
-                    $names += $fields;
+                foreach ($lineNames as $lineName) {
+                    if (Str::is($line, $lineName)) {
+                        $names += $fields;
+                    }
                 }
             }
         }
@@ -123,6 +128,16 @@ class DenyRules
         }
 
         return array_values(array_unique(array_merge(...$patterns)));
+    }
+
+    /**
+     * The fields the value patterns do not apply to.
+     *
+     * @return array<string, true>
+     */
+    public static function valuesExcept(): array
+    {
+        return self::fieldNames(self::own('values_except'), self::CONFIG.'.values_except');
     }
 
     /**

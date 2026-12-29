@@ -1,0 +1,32 @@
+{
+  "_time": "2026-12-29T10:49:46.185269+00:00", "level": "Info", "message": "http.request", "channel": "t",
+  "context": {
+    "http.request.method": "GET",
+    "url.scheme": "http",
+    "server.address": "localhost",
+    "laravel.route.name": "orders.show",
+    "http.response.status_code": 200,
+    "content_type": "application/json",
+    "http.response.body.size": 11,
+    "user.id": 42,
+    "client.address": "127.0.0.1",
+    "user_agent.original": "Mozilla/5.0",
+    "referer": null,
+    "http.route": "/orders/{order}",
+    "url.query": "page=2",
+    "action": "Closure",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "duration_ms": 4.47,
+    "memory_peak_mb": 28.0,
+    "db_query_count": 1,
+    "db_query_total_ms": 0.91,
+    "db_slow_queries": [{"sql":"select 1","duration_ms":0.91,"connection":"testing"}],
+    "span_id": "05c8d74ddc85697b",
+    "parent_span_id": "00f067aa0ba902b7",
+    "started_at": "2026-12-29T10:49:46.178Z",
+    "service.name": "shop-api",
+    "service.version": "3f2a91c",
+    "deployment.environment.name": "production"
+  },
+  "extra": {"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","tenant":"acme"}
+}

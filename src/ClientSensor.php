@@ -4,6 +4,8 @@ namespace DevtimeLtd\LaravelObservabilityLog;
 
 use Closure;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
+use DevtimeLtd\LaravelObservabilityLog\Support\BrowserStack;
+use DevtimeLtd\LaravelObservabilityLog\Support\ClientAction;
 use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
 use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
 use DevtimeLtd\LaravelObservabilityLog\Support\RequestContext;
@@ -17,7 +19,7 @@ class ClientSensor
     use EmitsEntries;
 
     /** @var list<string> */
-    public const KINDS = ['error', 'vital', 'event', 'pageview'];
+    public const KINDS = ['error', 'vital', 'action', 'pageview'];
 
     /** @var list<string> */
     public const VITALS = ['LCP', 'CLS', 'INP', 'TTFB', 'FCP'];
@@ -31,6 +33,16 @@ class ClientSensor
     protected const CONFIG_PATH = 'observability-log.client';
 
     private const TEXT_MAX = 500;
+
+    private const CLASS_NAME = '/\A[A-Za-z_$][A-Za-z0-9_$.]{0,99}\z/';
+
+    private const VIEWPORT = '/\A\d+x\d+\z/';
+
+    private const PAGE_ID = '/\A[A-Za-z0-9_-]{1,64}\z/';
+
+    private const TRACE_ID = '/\A[A-Za-z0-9_-]{1,128}\z/';
+
+    private const MINTED_TRACE_ID = '/\A(?!0{32})[0-9a-f]{32}\z/';
 
     /** @var (Closure(Request, string, array<string, mixed>): array<string, mixed>)|null */
     private static ?Closure $usingCallback = null;
@@ -83,7 +95,9 @@ class ClientSensor
     {
         $configured = self::sensorConfig('collect', []);
 
-        return array_values(array_intersect(self::normaliseChannels($configured), self::KINDS));
+        $kinds = array_map(ClientAction::currentKind(...), self::normaliseChannels($configured));
+
+        return array_values(array_unique(array_intersect($kinds, self::KINDS)));
     }
 
     public static function accepts(string $kind): bool
@@ -99,11 +113,13 @@ class ClientSensor
                 return;
             }
 
-            $kind = $raw['kind'] ?? null;
+            $kind = ClientAction::currentKind($raw['kind'] ?? null);
 
             if (! is_string($kind) || ! self::accepts($kind)) {
                 return;
             }
+
+            $raw['kind'] = $kind;
 
             // Only an error counts as a failure here, so the rest go when an
             // app asks for failures only, as they do on every other sensor.
@@ -130,6 +146,10 @@ class ClientSensor
                 }
             }
 
+            if (FieldList::strict()) {
+                $entry = self::withoutFreeText($entry);
+            }
+
             self::dispatchEntry(
                 self::sensorConfig('channel'),
                 self::levelForStatus($kind === 'error' ? 'failed' : 'success'),
@@ -148,6 +168,37 @@ class ClientSensor
     }
 
     /**
+     * What the strict preset keeps of the fields a page can write anything in. A hook may have used the names they are written under.
+     *
+     * @param  array<string, mixed>  $entry
+     * @return array<string, mixed>
+     */
+    private static function withoutFreeText(array $entry): array
+    {
+        foreach (['stack', 'exception.stacktrace'] as $field) {
+            if (isset($entry[$field])) {
+                $entry[$field] = is_string($entry[$field]) ? BrowserStack::frames($entry[$field]) : null;
+            }
+        }
+
+        $forms = [
+            'error_type' => self::CLASS_NAME,
+            'exception.type' => self::CLASS_NAME,
+            'viewport' => self::VIEWPORT,
+            'page_id' => self::PAGE_ID,
+            'trace_id' => TraceContext::enabled() ? self::MINTED_TRACE_ID : self::TRACE_ID,
+        ];
+
+        foreach ($forms as $field => $pattern) {
+            if (isset($entry[$field]) && ! (is_string($entry[$field]) && preg_match($pattern, $entry[$field]) === 1)) {
+                unset($entry[$field]);
+            }
+        }
+
+        return $entry;
+    }
+
+    /**
      * @param  array<mixed, mixed>  $raw
      * @return array<string, mixed>|null
      */
@@ -156,7 +207,7 @@ class ClientSensor
         $details = match ($kind) {
             'error' => self::errorFields($raw),
             'vital' => self::vitalFields($raw),
-            'event' => self::eventFields($raw),
+            'action' => self::actionFields($raw),
             'pageview' => self::pageviewFields($raw),
             default => null,
         };
@@ -232,16 +283,16 @@ class ClientSensor
      * @param  array<mixed, mixed>  $raw
      * @return array<string, mixed>|null
      */
-    private static function eventFields(array $raw): ?array
+    private static function actionFields(array $raw): ?array
     {
         $name = $raw['name'] ?? null;
 
-        if (! is_string($name) || ! in_array($name, self::allowedEvents(), true)) {
+        if (! is_string($name) || ! in_array($name, self::allowedActions(), true)) {
             return null;
         }
 
         return [
-            'event' => $name,
+            'action' => $name,
             'props' => self::props($raw['props'] ?? null),
         ];
     }
@@ -262,9 +313,12 @@ class ClientSensor
     }
 
     /** @return list<string> */
-    private static function allowedEvents(): array
+    private static function allowedActions(): array
     {
-        return self::normaliseChannels(self::sensorConfig('events', []));
+        return [
+            ...self::normaliseChannels(self::sensorConfig('actions', [])),
+            ...self::normaliseChannels(self::sensorConfig('events', [])),
+        ];
     }
 
     /** @return array<string, scalar>|null */
@@ -311,6 +365,10 @@ class ClientSensor
             }
         } elseif (is_string(self::$messageOverride) && self::$messageOverride !== '') {
             return self::$messageOverride;
+        }
+
+        if ($kind === ClientAction::FIELD) {
+            return ClientAction::message();
         }
 
         $messages = self::sensorConfig('messages', []);
@@ -375,7 +433,7 @@ class ClientSensor
 
         $string = FieldList::blankField($field, self::cut($string, max($max, self::intConfig('max_body_bytes', 8192))));
 
-        if (strlen($string) <= $max || FieldList::deniesValue($string)) {
+        if (strlen($string) <= $max || FieldList::deniesValue($string, $field, 'client.error')) {
             return $string;
         }
 

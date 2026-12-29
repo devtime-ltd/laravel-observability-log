@@ -46,7 +46,7 @@ afterEach(() => {
 
 // No "pageview": init() emits one straight away when it is collected, which
 // would sit in front of whatever a test is asserting on.
-const config = { endpoint: "/_observability", collect: ["error", "vital", "event"] as const };
+const config = { endpoint: "/_observability", collect: ["error", "vital", "action"] as const };
 const withPageviews = { endpoint: "/_observability", collect: ["pageview"] as const };
 
 describe("init", () => {
@@ -76,7 +76,7 @@ describe("track", () => {
         expect(sent).toHaveLength(0);
     });
 
-    it("sends the event with the page context", () => {
+    it("sends the action with the page context", () => {
         init({ ...config, trace_id: "trace-1" });
 
         track("copy", { field: "countryCode" });
@@ -84,7 +84,7 @@ describe("track", () => {
 
         const entry = payloads()[0];
 
-        expect(entry.kind).toBe("event");
+        expect(entry.kind).toBe("action");
         expect(entry.name).toBe("copy");
         expect(entry.props).toEqual({ field: "countryCode" });
         expect(entry.trace_id).toBe("trace-1");
@@ -99,6 +99,15 @@ describe("track", () => {
         flush();
 
         expect(sent).toHaveLength(0);
+    });
+
+    it("still sends actions when collect uses the older kind name", () => {
+        init({ endpoint: "/_observability", collect: ["event"] });
+
+        track("copy");
+        flush();
+
+        expect(payloads()[0].kind).toBe("action");
     });
 
     it("batches until flushed", () => {
@@ -242,7 +251,7 @@ describe("setTraceId", () => {
 
 describe("inlined build", () => {
     it("exposes the api globally and inits from the injected config", async () => {
-        (window as any).__observability = { endpoint: "/_observability", collect: ["event"] };
+        (window as any).__observability = { endpoint: "/_observability", collect: ["action"] };
 
         await import("../src/auto");
 
@@ -373,7 +382,7 @@ describe("INP", () => {
 describe("batching", () => {
     it("splits a batch too big for the server rather than losing it", async () => {
         const { init: freshInit, track: freshTrack, flush: freshFlush } = await import("../src/core");
-        freshInit({ endpoint: "/_observability", collect: ["event"], max_bytes: 400 });
+        freshInit({ endpoint: "/_observability", collect: ["action"], max_bytes: 400 });
 
         freshTrack("copy", { note: "x".repeat(150) });
         freshTrack("copy", { note: "y".repeat(150) });
@@ -385,7 +394,7 @@ describe("batching", () => {
 
     it("drops a single entry that cannot fit rather than looping", async () => {
         const { init: freshInit, track: freshTrack, flush: freshFlush } = await import("../src/core");
-        freshInit({ endpoint: "/_observability", collect: ["event"], max_bytes: 100 });
+        freshInit({ endpoint: "/_observability", collect: ["action"], max_bytes: 100 });
 
         freshTrack("copy", { note: "z".repeat(500) });
         freshFlush();
@@ -395,7 +404,7 @@ describe("batching", () => {
 
     it("does not throw when a prop cannot be serialised", async () => {
         const { init: freshInit, track: freshTrack, flush: freshFlush } = await import("../src/core");
-        freshInit({ endpoint: "/_observability", collect: ["event"] });
+        freshInit({ endpoint: "/_observability", collect: ["action"] });
 
         const circular: any = {};
         circular.self = circular;
@@ -429,7 +438,7 @@ describe("payload sizing", () => {
         const { init: freshInit, track: freshTrack, flush: freshFlush } = await import("../src/core");
         // Each emoji is 2 code units but 4 bytes, so a length-based check
         // would think this batch fits.
-        freshInit({ endpoint: "/_observability", collect: ["event"], max_bytes: 220 });
+        freshInit({ endpoint: "/_observability", collect: ["action"], max_bytes: 220 });
 
         freshTrack("copy", { note: "🎈".repeat(40) });
         freshFlush();

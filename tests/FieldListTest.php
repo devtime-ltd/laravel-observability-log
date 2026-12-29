@@ -3,9 +3,11 @@
 use DevtimeLtd\LaravelObservabilityLog\Support\EnforceFieldList;
 use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
 use DevtimeLtd\LaravelObservabilityLog\Support\ForbiddenField;
+use DevtimeLtd\LaravelObservabilityLog\Support\Pipeline;
 use DevtimeLtd\LaravelObservabilityLog\Support\UnlistedField;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Log;
+use Monolog\Formatter\JsonFormatter;
 use Monolog\Handler\TestHandler;
 
 function fieldListChannel(string $name, array $extra = []): void
@@ -54,6 +56,22 @@ describe('filter', function () {
 
         expect(FieldList::filter('flow.send', ['tenant' => 'a', 'other' => 'b']))->toBe(['tenant' => 'a']);
     });
+
+    it('reads the always list in either naming, as it reads lines and add', function (string $setting, string $kind, string $listed, array $line, array $expected) {
+        config([
+            'observability-log.naming' => 'otel',
+            'observability-log.fields.enforce' => true,
+            'observability-log.fields.lines' => [$kind => []],
+            'observability-log.fields.'.$setting => $setting === 'always' ? [$listed] : [$kind => [$listed]],
+        ]);
+
+        expect(Pipeline::process($kind, $kind, $line))->toBe($expected);
+    })->with(['always', 'lines', 'add'])->with([
+        'older name' => ['http.request', 'user_id', ['user_id' => 7, 'method' => 'GET'], ['user.id' => 7]],
+        'newer name' => ['http.request', 'user.id', ['user_id' => 7, 'method' => 'GET'], ['user.id' => 7]],
+        'nested older name' => ['job.attempt', 'exception.class', ['exception' => ['class' => 'E', 'message' => 'm']], ['exception.type' => 'E']],
+        'field renamed on client.action' => ['client.action', 'event', ['kind' => 'action', 'action' => 'copy'], ['action' => 'copy']],
+    ]);
 
     it('uses the lines list for a message', function () {
         config([
@@ -271,6 +289,61 @@ describe('shapes', function () {
 
         expect(FieldList::filter('m', ['clubs' => [['id' => 'club_ab12'], ['id' => 'bad']]]))
             ->toBe(['clubs' => [['id' => 'club_ab12'], []]]);
+    });
+
+    it('checks the parts of an exception object as it checks the fields', function (string $shape, array $dropped, array $rules) {
+        config(['observability-log.fields.shapes' => [$shape => '/\Aok\z/'], ...$rules]);
+
+        $written = FieldList::filter('m', ['exception' => new RuntimeException('secret')])['exception'];
+
+        expect(array_diff(['class', 'message', 'code', 'file', 'line', 'trace'], array_keys($written)))->toEqualCanonicalizing($dropped);
+    })->with([
+        ['exception.message', ['message']],
+        ['message', ['message']],
+        ['exception.type', ['class']],
+        ['exception.class', ['class']],
+        ['class', ['class']],
+        ['exception.stacktrace', ['trace']],
+        ['exception.trace', ['trace']],
+        ['trace', ['trace']],
+    ])->with([
+        'enforce off' => [[]],
+        'scope package' => [['observability-log.fields.enforce' => true, 'observability-log.fields.scope' => 'package']],
+    ]);
+
+    it('keeps the parts of an exception object that match', function () {
+        config(['observability-log.fields.shapes' => [
+            'exception.message' => '/\Aboom\z/',
+            'exception.type' => '/Exception\z/',
+            'exception.stacktrace' => '/\A(?:.+:\d+(?:\n|\z))+\z/',
+        ]]);
+        $exception = new RuntimeException('boom');
+
+        $written = FieldList::filter('m', ['exception' => $exception])['exception'];
+
+        expect($written['class'])->toBe(RuntimeException::class)
+            ->and($written['message'])->toBe('boom')
+            ->and($written['trace'])->toBeArray()->not->toBeEmpty();
+    });
+
+    it('drops a trace that holds more than text', function () {
+        config(['observability-log.fields.shapes' => ['exception.stacktrace' => '/\A.*\z/s']]);
+
+        expect(FieldList::filter('m', ['exception' => ['class' => 'E', 'trace' => ['a.php:1', ['args' => 'secret']]]]))
+            ->toBe(['exception' => ['class' => 'E']]);
+    });
+
+    it('checks an exception object on the way to a JSON channel', function () {
+        fieldListChannel('shaped');
+        config(['observability-log.fields.shapes' => ['exception.message' => '/\Aok\z/']]);
+
+        $logger = Log::channel('shaped');
+        FieldList::guard($logger);
+        $logger->error('hand.written', ['exception' => new RuntimeException('secret')]);
+
+        $written = (new JsonFormatter(includeStacktraces: true))->format(fieldListHandler('shaped')->getRecords()[0]);
+
+        expect($written)->toContain('RuntimeException')->not->toContain('secret');
     });
 
     it('applies to Context through the guard', function () {

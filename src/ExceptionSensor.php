@@ -275,7 +275,7 @@ class ExceptionSensor
 
     private static function refusesArguments(): bool
     {
-        return FieldList::enforcing() && config('observability-log.fields.preset') === 'strict';
+        return FieldList::strict();
     }
 
     private static function positiveLimit(string $key, int $default): ?int
@@ -313,7 +313,7 @@ class ExceptionSensor
 
             $frame = [
                 'class' => get_class($previous),
-                'message' => QueryMessage::for($previous),
+                'message' => QueryMessage::for($previous, $e),
             ];
 
             $context = self::extractExceptionContext($previous);

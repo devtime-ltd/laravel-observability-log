@@ -45,7 +45,7 @@ beforeEach(function () {
 describe('classes', function () {
     it('ships with no class switched on', function () {
         expect(config('observability-log.fields.never'))->toBe([
-            'use' => [], 'fields' => [], 'values' => [], 'query_parameters' => [], 'lines' => [],
+            'use' => [], 'fields' => [], 'values' => [], 'values_except' => [], 'query_parameters' => [], 'lines' => [],
         ])->and(FieldList::active())->toBeFalse();
     });
 
