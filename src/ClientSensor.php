@@ -4,6 +4,9 @@ namespace DevtimeLtd\LaravelObservabilityLog;
 
 use Closure;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
+use DevtimeLtd\LaravelObservabilityLog\SourceMaps\BuildBudget;
+use DevtimeLtd\LaravelObservabilityLog\SourceMaps\SourceMapSettings;
+use DevtimeLtd\LaravelObservabilityLog\SourceMaps\StackMapper;
 use DevtimeLtd\LaravelObservabilityLog\Support\BrowserStack;
 use DevtimeLtd\LaravelObservabilityLog\Support\ClientAction;
 use DevtimeLtd\LaravelObservabilityLog\Support\ClientErrorClassifier;
@@ -59,6 +62,8 @@ class ClientSensor
     private const PAGE_ID = '/\A[A-Za-z0-9_-]{1,64}\z/';
 
     private const VERSION = '/\A(?:v?\d[0-9A-Za-z.+_-]{0,31}|[0-9a-f]{7,32})\z/';
+
+    private const RELEASE = '/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/';
 
     private const OCCURRED_AT = '/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\z/';
 
@@ -222,6 +227,10 @@ class ClientSensor
             'trace_id' => TraceContext::enabled() ? self::MINTED_TRACE_ID : self::TRACE_ID,
         ];
 
+        if (isset($entry['source_mapped']) && ! is_bool($entry['source_mapped'])) {
+            unset($entry['source_mapped']);
+        }
+
         foreach ($forms as $field => $pattern) {
             if (isset($entry[$field]) && ! (is_string($entry[$field]) && preg_match($pattern, $entry[$field]) === 1)) {
                 unset($entry[$field]);
@@ -238,7 +247,7 @@ class ClientSensor
     private static function buildEntry(Request $request, string $kind, array $raw, mixed $sentAt = null): ?array
     {
         $details = match ($kind) {
-            'error' => self::errorFields($raw),
+            'error' => self::errorFields($request, $raw),
             'vital' => self::vitalFields($raw),
             'action' => self::actionFields($raw),
             'pageview' => self::pageviewFields($raw),
@@ -385,7 +394,7 @@ class ClientSensor
      * @param  array<mixed, mixed>  $raw
      * @return array<string, mixed>|null
      */
-    private static function errorFields(array $raw): ?array
+    private static function errorFields(Request $request, array $raw): ?array
     {
         $message = self::text($raw['message'] ?? null, field: 'error_message');
 
@@ -393,15 +402,25 @@ class ClientSensor
             return null;
         }
 
+        $stackCap = self::intConfig('stack_max_bytes', 4096);
+        $pageHost = self::urlPart(self::text($raw['url'] ?? null), PHP_URL_HOST);
+        $firstPartyHosts = self::normaliseChannels(self::sensorConfig('first_party_hosts', []));
+        $stack = self::text($raw['stack'] ?? null, $stackCap);
+        $mapped = SourceMapSettings::enabled() ? self::mappedStack($request, $stack, $stackCap, $pageHost, $firstPartyHosts, $raw['release'] ?? null) : null;
+
         $fields = [
             'error_message' => $message,
             'error_type' => self::text($raw['type'] ?? null, 120),
             'source' => self::text($raw['source'] ?? null, field: 'source'),
             'line' => self::integer($raw['line'] ?? null),
             'col' => self::integer($raw['col'] ?? null),
-            'stack' => self::text($raw['stack'] ?? null, self::intConfig('stack_max_bytes', 4096), 'stack'),
+            'stack' => self::text($mapped ?? $raw['stack'] ?? null, $stackCap, 'stack'),
             'handled' => (bool) ($raw['handled'] ?? false),
         ];
+
+        if (SourceMapSettings::enabled()) {
+            $fields['source_mapped'] = $mapped !== null;
+        }
 
         if (! self::sensorConfig('classify_errors', false)) {
             return $fields;
@@ -411,9 +430,9 @@ class ClientSensor
             self::text($raw['message'] ?? null),
             $fields['error_type'],
             self::text($raw['source'] ?? null),
-            self::text($raw['stack'] ?? null, self::intConfig('stack_max_bytes', 4096)),
-            self::urlPart(self::text($raw['url'] ?? null), PHP_URL_HOST),
-            self::normaliseChannels(self::sensorConfig('first_party_hosts', [])),
+            $mapped === null ? $stack : self::text($mapped, $stackCap),
+            $pageHost,
+            $firstPartyHosts,
             messageKept: self::lineKeeps('error_message', $message),
             typeKept: $fields['error_type'] !== null && self::lineKeeps('error_type', $fields['error_type']),
             pageAddressKept: ! FieldList::strict(),
@@ -437,6 +456,30 @@ class ClientSensor
             return FieldList::filter(self::messageFor('error', []), $entry, 'client.error') !== [];
         } catch (Throwable) {
             return false;
+        }
+    }
+
+    /**
+     * @param  list<string>  $firstPartyHosts
+     */
+    private static function mappedStack(Request $request, ?string $stack, int $cap, ?string $pageHost, array $firstPartyHosts, mixed $release): ?string
+    {
+        // A stack longer than the cap is one the deny list refuses, and stays as it is to be dropped.
+        if ($stack === null || strlen($stack) > $cap) {
+            return null;
+        }
+
+        try {
+            $resolver = SourceMapSettings::resolver();
+
+            return $resolver === null ? null : (new StackMapper(
+                $resolver,
+                static fn (string $file) => ClientErrorClassifier::isOwnScript($file, $pageHost, $firstPartyHosts),
+                is_string($release) && preg_match(self::RELEASE, $release) === 1 ? $release : null,
+                BuildBudget::of($request),
+            ))->map($stack, cutShort: strlen($stack) >= $cap - 3);
+        } catch (Throwable) {
+            return null;
         }
     }
 

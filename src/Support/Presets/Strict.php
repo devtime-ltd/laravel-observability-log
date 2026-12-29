@@ -43,7 +43,7 @@ class Strict
                 ...self::NESTED_EXCEPTION, ...self::MEASUREMENTS,
             ],
             'http.outgoing' => ['method', 'host', 'status', 'response_size', 'duration_ms'],
-            'client.error' => [...self::CLIENT, 'error_type', 'line', 'col', 'stack', 'handled', 'error_class', 'fingerprint'],
+            'client.error' => [...self::CLIENT, 'error_type', 'line', 'col', 'stack', 'handled', 'source_mapped', 'error_class', 'fingerprint'],
             'client.vital' => [...self::CLIENT, 'vital', 'value', 'rating'],
             'client.action' => [...self::CLIENT, 'action'],
             'client.pageview' => [...self::CLIENT, 'nav_type'],

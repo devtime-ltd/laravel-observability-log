@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../../../src/lib/report.ts", "../../../src/lib/club.ts", "../../../src/main.ts"],
+  "sourcesContent": ["export function report(value: number): void {\n    (globalThis as any).seen = value;\n}\n", "import { report } from \"./report\";\n\nexport function loadClub(id: number): string {\n    const members = findMembers(id);\n\n    return members.map((member) => member.name).join(\", \");\n}\n\nfunction findMembers(id: number): { name: string }[] {\n    if (id < 0) {\n        throw new RangeError(\"No club \" + id);\n    }\n\n    report(id);\n\n    return [{ name: \"x\" }];\n}\n", "import { loadClub } from \"./lib/club\";\n\nexport function openClubPage(id: number): string {\n    return \"Club: \" + loadClub(id);\n}\n\n(globalThis as any).open = openClubPage;\n"],
+  "mappings": "MAAO,SAASA,EAAOC,EAAqB,CACvC,WAAmB,KAAOA,CAC/B,CCAO,SAASC,EAASC,EAAoB,CAGzC,OAFgBC,EAAYD,CAAE,EAEf,IAAKE,GAAWA,EAAO,IAAI,EAAE,KAAK,IAAI,CACzD,CAEA,SAASD,EAAYD,EAAgC,CACjD,GAAIA,EAAK,EACL,MAAM,IAAI,WAAW,WAAaA,CAAE,EAGxC,OAAAG,EAAOH,CAAE,EAEF,CAAC,CAAE,KAAM,GAAI,CAAC,CACzB,CCdO,SAASI,EAAaC,EAAoB,CAC7C,MAAO,SAAWC,EAASD,CAAE,CACjC,CAEC,WAAmB,KAAOD",
+  "names": ["report", "value", "loadClub", "id", "findMembers", "member", "report", "openClubPage", "id", "loadClub"]
+}

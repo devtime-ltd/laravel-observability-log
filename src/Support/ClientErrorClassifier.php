@@ -93,6 +93,14 @@ class ClientErrorClassifier
     }
 
     /**
+     * @param  list<string>  $firstPartyHosts
+     */
+    public static function isOwnScript(string $file, ?string $pageHost, array $firstPartyHosts): bool
+    {
+        return self::inApp($file, self::hostList($pageHost, $firstPartyHosts));
+    }
+
+    /**
      * @param  list<array{function: ?string, file: string}>  $frames
      * @param  list<string>|null  $hosts
      */
@@ -157,14 +165,15 @@ class ClientErrorClassifier
         $parts = [$class, self::allowed(trim($type))];
         $function = '';
 
-        foreach ($frames as $frame) {
-            if (self::inApp($frame['file'], $hosts)) {
-                $parts[] = $pageAddressKept || BrowserStack::isScript($frame['file'])
-                    ? 'file:'.self::allowed(FieldList::blankField('source', $frame['file']), self::filePath(...))
-                    : 'file:inline';
-                $function = self::allowed((string) $frame['function'], self::functionName(...));
-                break;
-            }
+        $own = array_values(array_filter($frames, static fn (array $frame) => self::inApp($frame['file'], $hosts)));
+        $written = array_values(array_filter($own, static fn (array $frame) => ! str_contains('/'.$frame['file'], '/node_modules/')));
+        $frame = $written[0] ?? $own[0] ?? null;
+
+        if ($frame !== null) {
+            $parts[] = $pageAddressKept || BrowserStack::isScript($frame['file'])
+                ? 'file:'.self::allowed(FieldList::blankField('source', $frame['file']), self::filePath(...))
+                : 'file:inline';
+            $function = self::allowed((string) $frame['function'], self::functionName(...));
         }
 
         if ($function !== '') {
