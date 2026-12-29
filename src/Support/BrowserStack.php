@@ -6,9 +6,15 @@ class BrowserStack
 {
     private const NAME = '[\p{L}\p{N}_$.<>#\/-]++';
 
-    private const ADDRESS = '(?<address>(?:blob:)?[a-z][a-z0-9+.-]*:\/\/\S*):(?<line>\d+):(?<column>\d+)';
+    private const POSITION = ':(?<line>\d+):(?<column>\d+)';
 
-    private const SCRIPT = '/\.(?:[cm]?js|jsx|tsx?|vue|svelte)\z/i';
+    private const WEB_ADDRESS = '(?:blob:)?[a-z][a-z0-9+.-]*:\/\/\S*';
+
+    private const EXTENSION = '\.(?:[cm]?[jt]sx?|vue|svelte)';
+
+    private const ADDRESS = '(?<address>'.self::WEB_ADDRESS.'|[^\s:()]+'.self::EXTENSION.')'.self::POSITION;
+
+    private const SCRIPT = '/'.self::EXTENSION.'\z/i';
 
     public static function isScript(string $address): bool
     {
@@ -63,7 +69,7 @@ class BrowserStack
             return $match['name'].'@'.self::place($match);
         }
 
-        return preg_match('/\A'.self::ADDRESS.'\z/iu', $line, $match) === 1 ? self::place($match) : null;
+        return preg_match('/\A(?<address>'.self::WEB_ADDRESS.')'.self::POSITION.'\z/iu', $line, $match) === 1 ? self::place($match) : null;
     }
 
     /**

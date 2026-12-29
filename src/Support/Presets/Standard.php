@@ -73,7 +73,7 @@ class Standard
                 'method', 'host', 'query_string', 'status', 'response_size', 'duration_ms',
                 ...self::NESTED_EXCEPTION,
             ],
-            'client.error' => [...self::CLIENT, 'error_message', 'error_type', 'source', 'line', 'col', 'stack', 'handled', 'error_class', 'fingerprint'],
+            'client.error' => [...self::CLIENT, 'error_message', 'error_type', 'source', 'line', 'col', 'stack', 'handled', 'source_mapped', 'error_class', 'fingerprint'],
             'client.vital' => [...self::CLIENT, 'vital', 'value', 'rating'],
             'client.action' => [...self::CLIENT, 'action', 'props'],
             'client.pageview' => [...self::CLIENT, 'from', 'to', 'nav_type'],

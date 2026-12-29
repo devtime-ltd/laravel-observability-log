@@ -6,6 +6,7 @@ use DevtimeLtd\LaravelObservabilityLog\Console\ExportCheckCommand;
 use DevtimeLtd\LaravelObservabilityLog\Console\ExportCommand;
 use DevtimeLtd\LaravelObservabilityLog\Console\ExportDaemonCommand;
 use DevtimeLtd\LaravelObservabilityLog\Console\HeartbeatCommand;
+use DevtimeLtd\LaravelObservabilityLog\Console\SourceMapsCommand;
 use DevtimeLtd\LaravelObservabilityLog\Console\TestAlertCommand;
 use DevtimeLtd\LaravelObservabilityLog\Export\ExportHandler;
 use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
@@ -78,6 +79,7 @@ class ObservabilityLogServiceProvider extends ServiceProvider
                 ExportDaemonCommand::class,
                 ExportCommand::class,
                 ExportCheckCommand::class,
+                SourceMapsCommand::class,
             ]);
         }
 

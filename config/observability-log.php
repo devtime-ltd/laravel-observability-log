@@ -773,6 +773,30 @@ return [
         // classifying errors: exact, or '*.example.com' for subdomains.
         'first_party_hosts' => [],
 
+        // Maps the frames of your own scripts in a browser error's stack
+        // back to the original source, before it is classified. A directory
+        // of source maps on this server, absolute or relative to
+        // base_path(), or the name of a class that implements
+        // Contracts\SourceMapResolver. null is off. Keep maps out of the
+        // public directory.
+        'source_maps' => null,
+
+        // A map over the byte cap is not read, and at most this many
+        // frames of an entry are mapped.
+        'source_map_max_bytes' => 16 * 1024 * 1024,
+        'source_map_max_frames' => 20,
+
+        // Most lookups one request may build, over all its entries. 0
+        // builds none in a request: only observability-log:source-maps does.
+        'source_map_builds_per_request' => 2,
+
+        // Taken off the front of a source path, such as "/home/ci/app". An
+        // absolute path that starts with none of these is cut to its
+        // directory and file name, or to its last node_modules and what
+        // follows. A build that writes absolute paths needs its root here
+        // to keep full paths and stable fingerprints.
+        'source_map_roots' => [],
+
     ],
 
 ];
