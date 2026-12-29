@@ -4,7 +4,10 @@ namespace DevtimeLtd\LaravelObservabilityLog;
 
 use Closure;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
+use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
+use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
 use DevtimeLtd\LaravelObservabilityLog\Support\RequestContext;
+use DevtimeLtd\LaravelObservabilityLog\Support\TraceContext;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -131,11 +134,14 @@ class ClientSensor
                 self::sensorConfig('channel'),
                 self::levelForStatus($kind === 'error' ? 'failed' : 'success'),
                 self::messageFor($kind, $entry),
-                $entry
+                $entry,
+                'client.'.$kind
             );
         } catch (Throwable $e) {
+            self::rethrowFieldViolation($e);
+
             try {
-                Log::error('[ClientSensor] '.$e->getMessage());
+                Log::error('[ClientSensor] '.QueryMessage::for($e));
             } catch (Throwable) {
             }
         }
@@ -159,18 +165,18 @@ class ClientSensor
             return null;
         }
 
-        $url = self::text($raw['url'] ?? null);
+        $url = self::text($raw['url'] ?? null, field: 'url');
 
         return array_merge([
             'kind' => $kind,
             'page_id' => self::text($raw['page_id'] ?? null, 64),
             // The page's trace id, not the beacon's, so the entry joins to
             // the http.request that rendered it.
-            'trace_id' => self::text($raw['trace_id'] ?? null, 128) ?? RequestContext::traceId($request),
+            'trace_id' => self::pageTraceId($raw['trace_id'] ?? null) ?? RequestContext::traceId($request),
             'url' => $url,
             'host' => self::urlPart($url, PHP_URL_HOST),
             'path' => self::urlPart($url, PHP_URL_PATH),
-            'referrer' => self::text($raw['referrer'] ?? null),
+            'referrer' => self::text($raw['referrer'] ?? null, field: 'referrer'),
             'viewport' => self::viewport($raw['viewport'] ?? null),
             'user_agent' => $request->userAgent(),
             'ip' => self::clientIp($request),
@@ -183,7 +189,7 @@ class ClientSensor
      */
     private static function errorFields(array $raw): ?array
     {
-        $message = self::text($raw['message'] ?? null);
+        $message = self::text($raw['message'] ?? null, field: 'error_message');
 
         if ($message === null) {
             return null;
@@ -192,10 +198,10 @@ class ClientSensor
         return [
             'error_message' => $message,
             'error_type' => self::text($raw['type'] ?? null, 120),
-            'source' => self::text($raw['source'] ?? null),
+            'source' => self::text($raw['source'] ?? null, field: 'source'),
             'line' => self::integer($raw['line'] ?? null),
             'col' => self::integer($raw['col'] ?? null),
-            'stack' => self::text($raw['stack'] ?? null, self::intConfig('stack_max_bytes', 4096)),
+            'stack' => self::text($raw['stack'] ?? null, self::intConfig('stack_max_bytes', 4096), 'stack'),
             'handled' => (bool) ($raw['handled'] ?? false),
         ];
     }
@@ -249,8 +255,8 @@ class ClientSensor
         $navType = $raw['nav_type'] ?? null;
 
         return [
-            'from' => self::text($raw['from'] ?? null),
-            'to' => self::text($raw['to'] ?? null),
+            'from' => self::text($raw['from'] ?? null, field: 'from'),
+            'to' => self::text($raw['to'] ?? null, field: 'to'),
             'nav_type' => is_string($navType) && in_array($navType, self::NAV_TYPES, true) ? $navType : 'spa',
         ];
     }
@@ -339,7 +345,17 @@ class ClientSensor
         return is_string($part) && $part !== '' ? $part : null;
     }
 
-    private static function text(mixed $value, ?int $max = null): ?string
+    private static function pageTraceId(mixed $value): ?string
+    {
+        if (! TraceContext::enabled()) {
+            return self::text($value, 128);
+        }
+
+        return TraceContext::isTraceId($value) ? $value : null;
+    }
+
+    /** A denied value longer than $max stays whole, so the field list still recognises and drops it. */
+    private static function text(mixed $value, ?int $max = null, string $field = ''): ?string
     {
         if (! is_string($value) && ! is_int($value) && ! is_float($value)) {
             return null;
@@ -353,13 +369,24 @@ class ClientSensor
 
         $max ??= self::TEXT_MAX;
 
-        if ($max > 0 && strlen($string) > $max) {
-            $string = function_exists('mb_strcut')
-                ? mb_strcut($string, 0, $max, 'UTF-8')
-                : substr($string, 0, $max);
+        if ($max <= 0 || strlen($string) <= $max) {
+            return $string;
         }
 
-        return $string;
+        $string = FieldList::blankField($field, self::cut($string, max($max, self::intConfig('max_body_bytes', 8192))));
+
+        if (strlen($string) <= $max || FieldList::deniesValue($string)) {
+            return $string;
+        }
+
+        return self::cut($string, $max);
+    }
+
+    private static function cut(string $value, int $max): string
+    {
+        return function_exists('mb_strcut')
+            ? mb_strcut($value, 0, $max, 'UTF-8')
+            : substr($value, 0, $max);
     }
 
     private static function integer(mixed $value): ?int

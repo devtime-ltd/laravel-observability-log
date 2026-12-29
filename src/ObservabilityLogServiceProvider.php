@@ -2,6 +2,11 @@
 
 namespace DevtimeLtd\LaravelObservabilityLog;
 
+use DevtimeLtd\LaravelObservabilityLog\Console\HeartbeatCommand;
+use DevtimeLtd\LaravelObservabilityLog\Console\TestAlertCommand;
+use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
+use DevtimeLtd\LaravelObservabilityLog\Support\Identity;
+use DevtimeLtd\LaravelObservabilityLog\Support\TraceContext;
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Console\Events\ScheduledBackgroundTaskFinished;
@@ -14,15 +19,19 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Http\Client\Events\ResponseReceived;
+use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Log\Context\Events\ContextDehydrating;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\JobQueued;
+use Illuminate\Queue\Events\Looping;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
+use Psr\Http\Message\RequestInterface;
 use Throwable;
 
 class ObservabilityLogServiceProvider extends ServiceProvider
@@ -37,6 +46,7 @@ class ObservabilityLogServiceProvider extends ServiceProvider
         $this->app->singleton(CommandSensor::class);
         $this->app->singleton(ScheduledTaskSensor::class);
         $this->app->singleton(OutgoingHttpSensor::class);
+        $this->app->scoped(TraceContext::class);
     }
 
     public function boot(): void
@@ -47,13 +57,11 @@ class ObservabilityLogServiceProvider extends ServiceProvider
 
         $this->registerClientSensor();
 
-        $this->app->afterResolving(ExceptionHandler::class, function ($handler) {
-            if (method_exists($handler, 'reportable')) {
-                $handler->reportable(function (Throwable $e) {
-                    ExceptionSensor::report($e);
-                });
-            }
-        });
+        $this->registerExceptionSensor();
+
+        if ($this->app->runningInConsole()) {
+            $this->commands([HeartbeatCommand::class, TestAlertCommand::class]);
+        }
 
         Event::listen(JobQueued::class, [JobSensor::class, 'recordQueued']);
         Event::listen(JobProcessing::class, [JobSensor::class, 'recordProcessing']);
@@ -74,7 +82,20 @@ class ObservabilityLogServiceProvider extends ServiceProvider
         Event::listen(ResponseReceived::class, [OutgoingHttpSensor::class, 'recordReceived']);
         Event::listen(ConnectionFailed::class, [OutgoingHttpSensor::class, 'recordConnectionFailed']);
 
+        Event::listen(ContextDehydrating::class, function (ContextDehydrating $event): void {
+            TraceContext::dehydrating($event->context);
+            Identity::dehydrating($event->context);
+        });
+        Event::listen(Looping::class, function (): void {
+            TraceContext::reset();
+        });
+        $this->callAfterResolving(HttpFactory::class, function (HttpFactory $http): void {
+            $http->globalRequestMiddleware(fn (RequestInterface $request) => TraceContext::propagate($request));
+        });
+
         $this->registerSharedQueryListener();
+
+        $this->app->booted(static fn () => FieldList::guardChannels());
     }
 
     /**
@@ -94,6 +115,26 @@ class ObservabilityLogServiceProvider extends ServiceProvider
         if (ClientSensor::enabled()) {
             $this->loadRoutesFrom(__DIR__.'/../routes/client.php');
         }
+    }
+
+    private function registerExceptionSensor(): void
+    {
+        $wire = function ($handler): void {
+            if (method_exists($handler, 'reportable')) {
+                $handler->reportable(function (Throwable $e) {
+                    ExceptionSensor::report($e);
+                });
+            }
+        };
+
+        if ($this->app->resolved(ExceptionHandler::class)) {
+            $wire($this->app->make(ExceptionHandler::class));
+        }
+
+        // resolving() callbacks fire before every afterResolving() one.
+        config('observability-log.exceptions.report_first')
+            ? $this->app->resolving(ExceptionHandler::class, $wire)
+            : $this->app->afterResolving(ExceptionHandler::class, $wire);
     }
 
     private function registerSharedQueryListener(): void

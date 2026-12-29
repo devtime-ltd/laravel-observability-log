@@ -5,13 +5,17 @@ namespace DevtimeLtd\LaravelObservabilityLog;
 use Closure;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\TracksDatabaseQueries;
+use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
+use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
 use DevtimeLtd\LaravelObservabilityLog\Support\RequestContext;
+use DevtimeLtd\LaravelObservabilityLog\Support\TraceContext;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\JobQueued;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -95,15 +99,23 @@ class JobSensor
                 self::sensorConfig('channel'),
                 self::sensorConfig('level', 'info'),
                 self::resolveMessage($event, self::sensorConfig('queued_message', 'job.queued')),
-                $entry
+                $entry,
+                'job.queued'
             );
         } catch (Throwable $e) {
+            self::rethrowFieldViolation($e);
+
             self::reportInternalError($e);
         }
     }
 
     public static function recordProcessing(JobProcessing $event): void
     {
+        FieldList::guardChannels();
+        if (is_object($event->job)) {
+            TraceContext::startJob($event->job, $event->job instanceof SyncJob);
+        }
+
         if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
             return;
         }
@@ -113,29 +125,42 @@ class JobSensor
 
     public static function recordProcessed(JobProcessed $event): void
     {
-        if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
-            return;
-        }
+        self::finishSpan($event, function () use ($event) {
+            if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
+                return;
+            }
 
-        app(self::class)->emitAttempt($event, 'processed', null);
+            app(self::class)->emitAttempt($event, 'processed', null);
+        });
     }
 
     public static function recordExceptionOccurred(JobExceptionOccurred $event): void
     {
-        if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
-            return;
-        }
+        self::finishSpan($event, function () use ($event) {
+            if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
+                return;
+            }
 
-        app(self::class)->emitAttempt($event, 'failed', $event->exception);
+            app(self::class)->emitAttempt($event, 'failed', $event->exception);
+        });
     }
 
     public static function recordFailed(JobFailed $event): void
     {
-        if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
-            return;
-        }
+        self::finishSpan($event, function () use ($event) {
+            if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
+                return;
+            }
 
-        app(self::class)->emitAttempt($event, 'failed', $event->exception);
+            app(self::class)->emitAttempt($event, 'failed', $event->exception);
+        });
+    }
+
+    private static function finishSpan(object $event, Closure $emit): void
+    {
+        $job = $event->job ?? null;
+
+        TraceContext::finish('job', is_object($job) ? $job : null, $emit, keep: ! $job instanceof SyncJob);
     }
 
     public static function recordQuery(QueryExecuted $query): void
@@ -206,9 +231,12 @@ class JobSensor
                 self::sensorConfig('channel'),
                 self::levelForStatus($status),
                 self::resolveMessage($event, self::sensorConfig('attempt_message', 'job.attempt')),
-                $entry
+                $entry,
+                'job.attempt'
             );
         } catch (Throwable $e) {
+            self::rethrowFieldViolation($e);
+
             self::reportInternalError($e);
         } finally {
             if ($this->attempts === []) {
@@ -309,7 +337,7 @@ class JobSensor
         if ($exception !== null) {
             $entry['exception'] = [
                 'class' => get_class($exception),
-                'message' => $exception->getMessage(),
+                'message' => QueryMessage::for($exception),
                 'file' => $exception->getFile(),
                 'line' => $exception->getLine(),
                 'code' => $exception->getCode(),
@@ -392,7 +420,7 @@ class JobSensor
     private static function reportInternalError(Throwable $e): void
     {
         try {
-            Log::error('[JobSensor] '.$e->getMessage());
+            Log::error('[JobSensor] '.QueryMessage::for($e));
         } catch (Throwable) {
         }
     }

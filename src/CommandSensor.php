@@ -5,7 +5,10 @@ namespace DevtimeLtd\LaravelObservabilityLog;
 use Closure;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\TracksDatabaseQueries;
+use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
+use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
 use DevtimeLtd\LaravelObservabilityLog\Support\RequestContext;
+use DevtimeLtd\LaravelObservabilityLog\Support\TraceContext;
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Database\Events\QueryExecuted;
@@ -70,6 +73,9 @@ class CommandSensor
 
     public static function recordStarting(CommandStarting $event): void
     {
+        FieldList::guardChannels();
+        TraceContext::startUnit('command', $event->input);
+
         if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
             return;
         }
@@ -83,15 +89,21 @@ class CommandSensor
 
     public static function recordFinished(CommandFinished $event): void
     {
-        if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
-            return;
-        }
+        TraceContext::finish('command', $event->input, function () use ($event) {
+            if (self::normaliseChannels(self::sensorConfig('channel')) === []) {
+                return;
+            }
 
-        if (self::isIgnored($event->command)) {
-            return;
-        }
+            if (self::isIgnored($event->command)) {
+                return;
+            }
 
-        app(self::class)->emitFinished($event);
+            app(self::class)->emitFinished($event);
+        });
+
+        if ($event->command === 'schedule:run') {
+            TraceContext::clearTask();
+        }
     }
 
     public static function recordQuery(QueryExecuted $query): void
@@ -155,9 +167,12 @@ class CommandSensor
                 self::sensorConfig('channel'),
                 self::levelForStatus($status),
                 self::resolveMessage($event, self::sensorConfig('message', 'console.command')),
-                $entry
+                $entry,
+                'console.command'
             );
         } catch (Throwable $e) {
+            self::rethrowFieldViolation($e);
+
             self::reportInternalError($e);
         } finally {
             if ($this->commands === []) {
@@ -244,7 +259,7 @@ class CommandSensor
     private static function reportInternalError(Throwable $e): void
     {
         try {
-            Log::error('[CommandSensor] '.$e->getMessage());
+            Log::error('[CommandSensor] '.QueryMessage::for($e));
         } catch (Throwable) {
         }
     }

@@ -2,6 +2,7 @@
 
 namespace DevtimeLtd\LaravelObservabilityLog;
 
+use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
 use DevtimeLtd\LaravelObservabilityLog\Support\RequestContext;
 use Throwable;
 
@@ -64,7 +65,7 @@ class ClientScript
             'collect' => ClientSensor::collecting(),
             'sample' => self::sampleRate(),
             'max_bytes' => (int) config('observability-log.client.max_body_bytes', 8192),
-            'trace_id' => is_string($traceId) ? $traceId : null,
+            'trace_id' => is_string($traceId) && ! FieldList::deniesValue($traceId) ? $traceId : null,
         ];
     }
 

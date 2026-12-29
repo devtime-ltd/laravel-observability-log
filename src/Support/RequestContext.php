@@ -60,10 +60,10 @@ class RequestContext
             $values = is_array($values) ? $values : [$values];
 
             if (count($values) === 1) {
-                $out[$lower] = self::truncate((string) $values[0], $valueCap);
+                $out[$lower] = self::cutHeader($lower, (string) $values[0], $valueCap);
             } else {
                 $out[$lower] = array_map(
-                    static fn ($value) => self::truncate((string) $value, $valueCap),
+                    static fn ($value) => self::cutHeader($lower, (string) $value, $valueCap),
                     $values
                 );
             }
@@ -75,16 +75,19 @@ class RequestContext
     /** Resolves via configured callable, configured header list, then Context::get('trace_id'). */
     public static function traceId(?Request $request): ?string
     {
+        if (TraceContext::enabled()) {
+            return TraceContext::traceId();
+        }
+
         $value = self::resolveTraceId($request);
 
         if ($value === null) {
             return null;
         }
 
-        return self::truncate(
-            $value,
-            config('observability-log.trace_id_max_length')
-        );
+        $cut = self::truncate($value, config('observability-log.trace_id_max_length'));
+
+        return $cut !== $value && FieldList::deniesValue($value) ? $value : $cut;
     }
 
     private static function resolveTraceId(?Request $request): ?string
@@ -96,7 +99,7 @@ class RequestContext
                 $result = call_user_func($config, $request);
             } catch (Throwable $e) {
                 try {
-                    Log::error('[RequestContext] trace_id callable threw: '.$e->getMessage());
+                    Log::error('[RequestContext] trace_id callable threw: '.QueryMessage::for($e));
                 } catch (Throwable) {
                 }
 
@@ -123,6 +126,15 @@ class RequestContext
         } catch (Throwable) {
             return null;
         }
+    }
+
+    /** A denied value stays whole, so the field list still recognises and drops it. */
+    private static function cutHeader(string $name, string $value, mixed $max): string
+    {
+        $value = FieldList::blankField($name, $value);
+        $cut = self::truncate($value, $max);
+
+        return $cut !== $value && FieldList::deniesValue($value) ? $value : $cut;
     }
 
     /** Non-positive / non-numeric $max disables the cap. */
