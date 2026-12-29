@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Bus;
 
 class HeartbeatCommand extends Command
 {
-    protected $signature = 'observability:heartbeat
+    protected $signature = 'observability-log:heartbeat
                             {--queue : Also dispatch a job that writes the queue heartbeat}';
 
     protected $description = 'Write a heartbeat entry for a monitor that alerts when none arrives';

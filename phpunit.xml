@@ -3,10 +3,15 @@
     xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
     bootstrap="vendor/autoload.php"
     colors="true"
+    defaultTestSuite="Tests"
 >
     <testsuites>
         <testsuite name="Tests">
             <directory>tests</directory>
+            <exclude>tests/Collector</exclude>
+        </testsuite>
+        <testsuite name="Collector">
+            <directory>tests/Collector</directory>
         </testsuite>
     </testsuites>
 </phpunit>

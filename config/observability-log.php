@@ -251,6 +251,9 @@ return [
     | Stamped on every entry as service.name, service.version and
     | deployment.environment.name. A null value is left off.
     |
+    | "instance_id" is sent only by the export, as service.instance.id.
+    | Null sends a UUID made from the host name.
+    |
     */
 
     'service' => [
@@ -261,6 +264,71 @@ return [
 
         'environment' => env('OBSERVABILITY_LOG_SERVICE_ENVIRONMENT'),
 
+        'instance_id' => env('OBSERVABILITY_LOG_SERVICE_INSTANCE_ID'),
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Export
+    |--------------------------------------------------------------------------
+    |
+    | Settings for log channels that use the "observability-log"
+    | driver. Nothing is exported without such a channel. A key of the
+    | same name on the channel wins. An empty value counts as unset, and a
+    | number set to 0 means the default.
+    |
+    | "endpoint" is used as written, e.g.
+    | "https://logs.example.com/v1/logs". "headers" is an array, or
+    | "key=value,key=value" with percent-encoded values
+    | ("authorization=Bearer%20token"). They are used only with the
+    | endpoint set here; a channel with its own "endpoint" sends only the
+    | headers it sets itself.
+    |
+    | "transport" is "http", which sends at the end of the request, job
+    | or command, or "spool", which writes to a file for
+    | observability-log:export-daemon to send.
+    | "timeout" is the daemon's and "inline_timeout" is for "http", both
+    | in milliseconds. "compression" is "gzip" or "none".
+    |
+    | "spool_file_mode" is the mode of the files the package creates in the
+    | spool, and its directory gets the matching one. Use 0660 when lines
+    | are written and sent by different users in one group.
+    |
+    | "resource_attributes" maps further attribute names to values, sent
+    | with every line beside the ones under "service" above, which win.
+    | The deny rules below apply to them.
+    |
+    */
+
+    'export' => [
+
+        'endpoint' => env('OBSERVABILITY_LOG_EXPORT_ENDPOINT'),
+
+        'headers' => env('OBSERVABILITY_LOG_EXPORT_HEADERS'),
+
+        'compression' => env('OBSERVABILITY_LOG_EXPORT_COMPRESSION'), // null: gzip
+
+        'timeout' => env('OBSERVABILITY_LOG_EXPORT_TIMEOUT'), // null: 10000
+
+        'inline_timeout' => env('OBSERVABILITY_LOG_EXPORT_INLINE_TIMEOUT'), // null: 2000
+
+        'transport' => env('OBSERVABILITY_LOG_EXPORT_TRANSPORT'), // null: http
+
+        'spool_path' => env('OBSERVABILITY_LOG_EXPORT_SPOOL_PATH'), // null: storage/logs/observability-spool
+
+        'spool_max_bytes' => env('OBSERVABILITY_LOG_EXPORT_SPOOL_MAX_BYTES'), // null: 64 MiB
+
+        'spool_file_mode' => 0600,
+
+        'max_records' => 1000,
+
+        'max_request_bytes' => 4 * 1024 * 1024,
+
+        'resource_attributes' => [
+            // 'cloud.region' => 'eu-central-1',
+        ],
+
     ],
 
     /*
@@ -268,14 +336,15 @@ return [
     | Field naming
     |--------------------------------------------------------------------------
     |
-    | "legacy" keeps the package's own field names. "otel" renames the
-    | fields that have an OpenTelemetry semantic convention name
-    | (status becomes http.response.status_code). Hooks always see the
-    | legacy names; the rename happens after them.
+    | Leave this unset for the default names, which are the OpenTelemetry
+    | semantic convention name of each field that has one
+    | (http.response.status_code). Set "legacy" for the package's older
+    | names (status). Hooks always see the older names; the rename happens
+    | after them.
     |
     */
 
-    'naming' => env('OBSERVABILITY_LOG_NAMING', 'legacy'),
+    'naming' => env('OBSERVABILITY_LOG_NAMING'),
 
     /*
     |--------------------------------------------------------------------------
@@ -310,6 +379,9 @@ return [
     | expressions no string value may match. A hit is dropped under
     | "drop" and thrown under "throw". A pattern that is not valid stops
     | the application booting.
+    |
+    | "never.values_except" names fields those expressions do not apply to.
+    | The other rules still do.
     |
     | "never.lines" removes field names from one kind of line only. The key
     | is the line's name and may use "*"; every key that matches applies.
@@ -357,6 +429,10 @@ return [
 
             'values' => [],
 
+            'values_except' => [
+                // 'exception.message',
+            ],
+
             'query_parameters' => [],
 
             'lines' => [
@@ -395,7 +471,7 @@ return [
     | Heartbeat
     |--------------------------------------------------------------------------
     |
-    | "php artisan observability:heartbeat" writes one entry, for a
+    | "php artisan observability-log:heartbeat" writes one entry, for a
     | monitor that alerts when none has arrived. Schedule it every minute.
     | With --queue it also dispatches a job that writes the queue's own
     | heartbeat with the time it waited.
@@ -487,10 +563,33 @@ return [
         // line numbers move, and across servers with different paths.
         'fingerprint' => false,
 
-        // Leave the placeholders in a failed query's message instead of
-        // the bound values Laravel puts there. Applies to jobs and
-        // scheduled tasks as well. Always on while "fields.enforce" is
-        // on. See the README for what it cannot reach.
+        // How the values in a failed query's message are written, on every
+        // line that carries an exception. See the README for the details.
+        //   "mask": a placeholder for every value.
+        //   "show": the message as Laravel wrote it.
+        //   "named": the value, unless its column is banned below or
+        //            cannot be told from the query.
+        //   null: "mask" while "fields.enforce" is on, or else what
+        //         "mask_query_bindings" says.
+        'query_bindings' => null,
+
+        // Columns whose values "named" leaves out, in the forms of the
+        // list below. Wins over it. '*' bans everything.
+        'query_bindings_never' => [
+            // 'email',
+            // 'users.name',
+        ],
+
+        // When not empty, "named" shows only the values of these columns.
+        // Keys are table names. A plain entry is a column name for every
+        // table, or "table.column".
+        'query_bindings_safe' => [
+            // 'orders' => '*',
+            // 'users' => ['id', 'status', 'created_at'],
+        ],
+
+        // The older form of "query_bindings", read while that is null.
+        // true is "mask" and false is "show".
         'mask_query_bindings' => false,
 
         // Byte cap on the string form of the trace. null or 0 disables.
@@ -598,8 +697,8 @@ return [
     |--------------------------------------------------------------------------
     |
     | Telemetry from the browser: unhandled JS errors, Core Web Vitals,
-    | named custom events, and (for SPAs) client-side pageviews. Emits
-    | "client.error", "client.vital", "client.event" and
+    | named custom actions, and (for SPAs) client-side pageviews. Emits
+    | "client.error", "client.vital", "client.action" and
     | "client.pageview".
     |
     | This is the one sensor that opens a public write endpoint, so it
@@ -619,7 +718,7 @@ return [
         'messages' => [
             'error' => 'client.error',
             'vital' => 'client.vital',
-            'event' => 'client.event',
+            'action' => 'client.action',
             'pageview' => 'client.pageview',
         ],
 
@@ -632,12 +731,12 @@ return [
         // Kinds accepted. Pageviews are off because a server-rendered
         // page already logs an "http.request"; turn them on for an SPA,
         // where client-side routing never reaches the server.
-        'collect' => ['error', 'vital', 'event'],
+        'collect' => ['error', 'vital', 'action'],
 
-        // Allowlist for custom event names. Empty accepts none. Names
+        // Allowlist for custom action names. Empty accepts none. Names
         // outside the list are dropped, so a stranger cannot write
         // arbitrary strings into your log stream.
-        'events' => [
+        'actions' => [
             // 'copy',
         ],
 

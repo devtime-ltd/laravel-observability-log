@@ -61,6 +61,8 @@ class FieldListReviewTest extends TestCase
 {
     protected function defineEnvironment($app): void
     {
+        parent::defineEnvironment($app);
+
         $app['config']->set('logging.channels.obs', ['driver' => 'monolog', 'handler' => TestHandler::class]);
         $app['config']->set('logging.channels.plain', ['driver' => 'monolog', 'handler' => ReviewPlainHandler::class]);
         $app['config']->set('logging.channels.tapped', ['driver' => 'monolog', 'handler' => TestHandler::class, 'tap' => [ReviewAddIpTap::class]]);
@@ -152,9 +154,9 @@ class FieldListReviewTest extends TestCase
         $this->assertSame(['trace_id' => str_repeat('a1', 16), 'span_id' => str_repeat('b2', 8)], $fields);
     }
 
-    public function test_the_strict_preset_keeps_no_client_event_props(): void
+    public function test_the_strict_preset_keeps_no_client_action_props(): void
     {
-        $this->assertNotContains('props', Strict::lists()['client.event']);
+        $this->assertNotContains('props', Strict::lists()['client.action']);
 
         config([
             'observability-log.fields.enforce' => true,
@@ -162,7 +164,7 @@ class FieldListReviewTest extends TestCase
             'observability-log.fields.preset' => 'strict',
         ]);
 
-        $this->assertSame(['event' => 'copy'], FieldList::filter('client.event', ['event' => 'copy', 'props' => ['typed' => 'x']]));
+        $this->assertSame(['action' => 'copy'], FieldList::filter('client.action', ['action' => 'copy', 'props' => ['typed' => 'x']]));
     }
 
     public function test_never_rules_see_objects_and_scalars_as_they_will_be_written(): void
@@ -234,7 +236,7 @@ class FieldListReviewTest extends TestCase
 
         config(['observability-log.fields.never.fields' => [], 'observability-log.fields.shapes' => ['other' => '/x/']]);
 
-        $this->assertSame($exception, FieldList::filter('m', ['exception' => $exception])['exception']);
+        $this->assertSame($fields, FieldList::filter('m', ['exception' => $exception])['exception']);
 
         config([
             'observability-log.fields.enforce' => true,
@@ -291,7 +293,7 @@ class FieldListReviewTest extends TestCase
     {
         $this->assertEqualsCanonicalizing(['ip', 'client.address'], Naming::aliases('ip'));
         $this->assertEqualsCanonicalizing(['client.address', 'ip'], Naming::aliases('client.address'));
-        $this->assertEqualsCanonicalizing(['exception.type', 'class', 'exception.class'], Naming::aliases('exception.type'));
+        $this->assertEqualsCanonicalizing(['exception.type', 'class', 'exception.class', 'error_type'], Naming::aliases('exception.type'));
         $this->assertSame(['due_month'], Naming::aliases('due_month'));
     }
 

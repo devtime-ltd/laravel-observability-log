@@ -19,8 +19,8 @@ beforeEach(function () {
     config([
         'logging.channels.browser' => ['driver' => 'monolog', 'handler' => TestHandler::class],
         'observability-log.client.channel' => 'browser',
-        'observability-log.client.collect' => ['error', 'event', 'pageview'],
-        'observability-log.client.events' => ['copy'],
+        'observability-log.client.collect' => ['error', 'action', 'pageview'],
+        'observability-log.client.actions' => ['copy'],
         'observability-log.fields.never.values' => ['/acme-[0-9a-z]{20}/'],
     ]);
 });
@@ -61,7 +61,7 @@ it('drops both the url and its path', function () {
 });
 
 it('drops a prop by its value or its name', function () {
-    $line = browserLine(['kind' => 'event', 'name' => 'copy', 'props' => [
+    $line = browserLine(['kind' => 'action', 'name' => 'copy', 'props' => [
         'typed' => straddling(200),
         straddling(60) => 'named',
         'ok' => str_repeat('o', 300),

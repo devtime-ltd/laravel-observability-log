@@ -97,7 +97,7 @@ describe('flat and nested forms of one field', function () {
 
         expect(array_keys(Pipeline::process('error.exception', 'error.exception', ['url' => 'u', 'scheme' => 's', 'path' => '/p', 'code' => 1, 'file' => 'f', 'line' => 2])))->toBe($kept);
     })->with([
-        ['url', ['url.scheme', 'url.path', 'laravel.exception.code', 'code.file.path', 'code.line.number']],
+        ['url', ['url.scheme', 'url.path', 'php.exception.code', 'code.file.path', 'code.line.number']],
         ['code', ['url.full', 'url.scheme', 'url.path', 'code.file.path', 'code.line.number']],
     ]);
 

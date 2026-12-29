@@ -18,6 +18,8 @@ class ExceptionReportingOrderTest extends TestCase
 
     protected function defineEnvironment($app): void
     {
+        parent::defineEnvironment($app);
+
         self::$stops = 0;
 
         ExceptionSensor::using(null);

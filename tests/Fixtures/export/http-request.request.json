@@ -1,0 +1,46 @@
+{"resourceLogs": [{
+  "resource": {"attributes": [
+    {"key":"service.name","value":{"stringValue":"shop-api"}},
+    {"key":"service.version","value":{"stringValue":"3f2a91c"}},
+    {"key":"deployment.environment.name","value":{"stringValue":"production"}}
+  ]},
+  "scopeLogs": [{
+    "scope": {"name":"devtime-ltd/laravel-observability-log","version":"0.9.0"},
+    "logRecords": [{
+      "timeUnixNano": "1798541386185269000",
+      "observedTimeUnixNano": "1798541386185269000",
+      "severityNumber": 9,
+      "severityText": "INFO",
+      "eventName": "http.request",
+      "body": {"stringValue":"http.request"},
+      "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "spanId": "05c8d74ddc85697b",
+      "flags": 1,
+      "attributes": [
+        {"key":"http.request.method","value":{"stringValue":"GET"}},
+        {"key":"url.scheme","value":{"stringValue":"http"}},
+        {"key":"server.address","value":{"stringValue":"localhost"}},
+        {"key":"laravel.route.name","value":{"stringValue":"orders.show"}},
+        {"key":"http.response.status_code","value":{"intValue":"200"}},
+        {"key":"content_type","value":{"stringValue":"application/json"}},
+        {"key":"http.response.body.size","value":{"intValue":"11"}},
+        {"key":"user.id","value":{"stringValue":"42"}},
+        {"key":"client.address","value":{"stringValue":"127.0.0.1"}},
+        {"key":"user_agent.original","value":{"stringValue":"Mozilla/5.0"}},
+        {"key":"http.route","value":{"stringValue":"/orders/{order}"}},
+        {"key":"url.query","value":{"stringValue":"page=2"}},
+        {"key":"action","value":{"stringValue":"Closure"}},
+        {"key":"duration_ms","value":{"doubleValue":4.47}},
+        {"key":"memory_peak_mb","value":{"doubleValue":28}},
+        {"key":"db_query_count","value":{"intValue":"1"}},
+        {"key":"db_query_total_ms","value":{"doubleValue":0.91}},
+        {"key":"db_slow_queries","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"sql","value":{"stringValue":"select 1"}},{"key":"duration_ms","value":{"doubleValue":0.91}},{"key":"connection","value":{"stringValue":"testing"}}]}}]}}},
+        {"key":"parent_span_id","value":{"stringValue":"00f067aa0ba902b7"}},
+        {"key":"started_at","value":{"stringValue":"2026-12-29T10:49:46.178Z"}},
+        {"key":"tenant","value":{"stringValue":"acme"}}
+      ]
+    }],
+    "schemaUrl": "https://opentelemetry.io/schemas/1.43.0"
+  }],
+  "schemaUrl": "https://opentelemetry.io/schemas/1.43.0"
+}]}

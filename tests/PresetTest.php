@@ -51,14 +51,16 @@ class PresetTest extends TestCase
 
     protected function defineEnvironment($app): void
     {
+        parent::defineEnvironment($app);
+
         $config = $app['config'];
 
         foreach (['requests', 'exceptions', 'jobs', 'commands', 'schedule', 'outgoing_http', 'client'] as $section) {
             $config->set('observability-log.'.$section.'.channel', 'test-observability');
         }
 
-        $config->set('observability-log.client.collect', ['error', 'vital', 'event', 'pageview']);
-        $config->set('observability-log.client.events', ['copy']);
+        $config->set('observability-log.client.collect', ['error', 'vital', 'action', 'pageview']);
+        $config->set('observability-log.client.actions', ['copy']);
         $config->set('observability-log.capture_headers', true);
         $config->set('observability-log.outgoing_http.capture_query_string', true);
         $config->set('observability-log.db_slow_query_threshold', 0);
@@ -316,7 +318,7 @@ class PresetTest extends TestCase
         $page = ['url' => 'https://example.test/week/12?x=1', 'referrer' => 'https://example.test/', 'page_id' => 'p1', 'viewport' => ['w' => 390, 'h' => 844]];
         ClientSensor::record($browser, $page + ['kind' => 'error', 'message' => 'boom', 'type' => 'TypeError', 'source' => 'https://example.test/app.js', 'line' => 1, 'col' => 2, 'stack' => 'at foo', 'handled' => false]);
         ClientSensor::record($browser, $page + ['kind' => 'vital', 'name' => 'LCP', 'value' => 1200, 'rating' => 'good']);
-        ClientSensor::record($browser, $page + ['kind' => 'event', 'name' => 'copy', 'props' => ['button' => 'share']]);
+        ClientSensor::record($browser, $page + ['kind' => 'action', 'name' => 'copy', 'props' => ['button' => 'share']]);
         ClientSensor::record($browser, $page + ['kind' => 'pageview', 'from' => '/a', 'to' => '/b', 'nav_type' => 'spa']);
     }
 

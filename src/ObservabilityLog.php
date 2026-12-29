@@ -5,6 +5,7 @@ namespace DevtimeLtd\LaravelObservabilityLog;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
 use DevtimeLtd\LaravelObservabilityLog\Support\ForbiddenField;
 use DevtimeLtd\LaravelObservabilityLog\Support\Identity;
+use DevtimeLtd\LaravelObservabilityLog\Support\QueryBindings;
 use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
 use DevtimeLtd\LaravelObservabilityLog\Support\TraceContext;
 use DevtimeLtd\LaravelObservabilityLog\Support\UnguardedHandler;
@@ -114,6 +115,16 @@ class ObservabilityLog
     public static function channels(): array
     {
         return self::normaliseChannels(config('observability-log.channel'));
+    }
+
+    /**
+     * The tables exceptions.query_bindings_safe names, for an application's test to compare with its schema.
+     *
+     * @return list<string>
+     */
+    public static function safeQueryTables(): array
+    {
+        return QueryBindings::safeTables();
     }
 
     public static function identify(?string $sessionId = null, ?string $pseudonymId = null): void

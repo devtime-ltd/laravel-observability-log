@@ -35,7 +35,7 @@ describe('client ingest endpoint', function () {
     it('accepts a batch and logs each entry', function () {
         config([
             'observability-log.client.channel' => 'test-channel',
-            'observability-log.client.events' => ['copy'],
+            'observability-log.client.actions' => ['copy'],
         ]);
         bootClientRoutes();
 
@@ -45,7 +45,7 @@ describe('client ingest endpoint', function () {
 
         postEntries(['entries' => [
             ['kind' => 'error', 'message' => 'boom'],
-            ['kind' => 'event', 'name' => 'copy'],
+            ['kind' => 'action', 'name' => 'copy'],
         ]])->assertNoContent();
     });
 

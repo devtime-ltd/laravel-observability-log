@@ -87,7 +87,7 @@ class RequestContext
 
         $cut = self::truncate($value, config('observability-log.trace_id_max_length'));
 
-        return $cut !== $value && FieldList::deniesValue($value) ? $value : $cut;
+        return $cut !== $value && FieldList::deniesValue($value, 'trace_id') ? $value : $cut;
     }
 
     private static function resolveTraceId(?Request $request): ?string
@@ -134,7 +134,7 @@ class RequestContext
         $value = FieldList::blankField($name, $value);
         $cut = self::truncate($value, $max);
 
-        return $cut !== $value && FieldList::deniesValue($value) ? $value : $cut;
+        return $cut !== $value && FieldList::deniesValue($value, 'headers.'.$name) ? $value : $cut;
     }
 
     /** Non-positive / non-numeric $max disables the cap. */

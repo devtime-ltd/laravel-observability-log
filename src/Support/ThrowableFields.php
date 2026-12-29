@@ -17,7 +17,7 @@ class ThrowableFields
         $chain = [];
 
         for ($previous = $e->getPrevious(); $previous !== null && count($chain) < $max; $previous = $previous->getPrevious()) {
-            $chain[] = self::one($previous);
+            $chain[] = self::one($previous, $e);
         }
 
         return $chain === [] ? $fields : [...$fields, 'previous' => $chain];
@@ -26,11 +26,11 @@ class ThrowableFields
     /**
      * @return array{class: string, message: string, code: mixed, file: string, line: int, trace: list<string>}
      */
-    private static function one(Throwable $e): array
+    private static function one(Throwable $e, ?Throwable $outermost = null): array
     {
         return [
             'class' => get_class($e),
-            'message' => QueryMessage::for($e),
+            'message' => QueryMessage::for($e, $outermost),
             'code' => $e->getCode(),
             'file' => $e->getFile(),
             'line' => $e->getLine(),

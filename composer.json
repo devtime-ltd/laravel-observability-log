@@ -1,6 +1,6 @@
 {
     "name": "devtime-ltd/laravel-observability-log",
-    "description": "Structured telemetry for Laravel. Ships events straight to your log channels.",
+    "description": "Structured telemetry for Laravel. Ships entries straight to your log channels.",
     "keywords": ["laravel", "logging", "telemetry", "observability", "middleware"],
     "license": "MIT",
     "authors": [
@@ -12,11 +12,15 @@
         "php": "^8.2",
         "illuminate/database": "^12.0|^13.0",
         "illuminate/http": "^12.0|^13.0",
-        "illuminate/support": "^12.0|^13.0"
+        "illuminate/support": "^12.0|^13.0",
+        "monolog/monolog": "^3.0"
     },
     "require-dev": {
         "orchestra/testbench": "^10.0|^11.0",
         "pestphp/pest": "^3.0"
+    },
+    "suggest": {
+        "ext-curl": "Needed to export lines."
     },
     "autoload": {
         "psr-4": {

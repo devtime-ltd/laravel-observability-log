@@ -23,7 +23,7 @@ class Standard
         'http.outgoing' => ['url', 'path', 'headers'],
         'client.error' => ['url', 'path'],
         'client.vital' => ['url', 'path'],
-        'client.event' => ['url', 'path'],
+        'client.action' => ['url', 'path'],
         'client.pageview' => ['url', 'path'],
     ];
 
@@ -72,7 +72,7 @@ class Standard
             ],
             'client.error' => [...self::CLIENT, 'error_message', 'error_type', 'source', 'line', 'col', 'stack', 'handled'],
             'client.vital' => [...self::CLIENT, 'vital', 'value', 'rating'],
-            'client.event' => [...self::CLIENT, 'event', 'props'],
+            'client.action' => [...self::CLIENT, 'action', 'props'],
             'client.pageview' => [...self::CLIENT, 'from', 'to', 'nav_type'],
         ];
     }

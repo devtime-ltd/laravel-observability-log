@@ -122,7 +122,7 @@ describe('internal reads', function () {
 
 describe('browser error text', function () {
     beforeEach(function () {
-        config(['observability-log.client.channel' => 'review', 'observability-log.client.collect' => ['error', 'event'], 'observability-log.client.events' => ['copy']]);
+        config(['observability-log.client.channel' => 'review', 'observability-log.client.collect' => ['error', 'action'], 'observability-log.client.actions' => ['copy']]);
     });
 
     it('blanks query parameters in the stack and the message', function (int $padding) {
@@ -150,7 +150,7 @@ describe('browser error text', function () {
 
     it('drops a prop whose key a pattern denies, and throws under throw', function (string $key) {
         reviewNever(['values' => ['/@/']]);
-        $payload = ['kind' => 'event', 'name' => 'copy', 'props' => [$key => 1, 'ok' => 2]];
+        $payload = ['kind' => 'action', 'name' => 'copy', 'props' => [$key => 1, 'ok' => 2]];
 
         ClientSensor::record(Request::create('/x', 'POST'), $payload);
         expect(reviewRecords()[0]->context['props'])->toBe(['ok' => 2]);
@@ -163,7 +163,7 @@ describe('browser error text', function () {
         config(['observability-log.client.max_body_bytes' => 5]);
         reviewNever(['values' => ['/\Aé+\z/u']]);
 
-        ClientSensor::record(Request::create('/x', 'POST'), ['kind' => 'event', 'name' => 'copy', 'props' => ['p' => str_repeat('é', 200)]]);
+        ClientSensor::record(Request::create('/x', 'POST'), ['kind' => 'action', 'name' => 'copy', 'props' => ['p' => str_repeat('é', 200)]]);
 
         expect(reviewRecords()[0]->context['props'])->toBe([]);
 
@@ -264,7 +264,7 @@ describe('denied parents under otel naming', function () {
         reviewNever(['fields' => [$denied]]);
 
         expect(Pipeline::process('job.attempt', 'job.attempt', ['exception' => ['class' => 'X', 'code' => 3]]))->toBe(['exception.type' => 'X']);
-    })->with(['exception.code', 'laravel.exception.code', 'code']);
+    })->with(['exception.code', 'php.exception.code', 'code']);
 
     it('covers every other field the naming renames', function (string $kind) {
         foreach (Naming::map($kind) as $legacy => $otel) {
@@ -334,6 +334,7 @@ describe('a line whose message was overridden', function () {
 describe('a Throwable in a hand-written line', function () {
     it('is written as an array the rules have been applied to', function () {
         reviewNever(['query_parameters' => ['token'], 'fields' => ['file']]);
+        config(['observability-log.outgoing_http.capture_query_string' => true]);
         $e = new RuntimeException('for https://x.test/?token=SECRET', 7);
         $trace = array_values(array_map(fn (array $frame) => $frame['file'].':'.$frame['line'], array_filter($e->getTrace(), fn (array $frame) => isset($frame['file']))));
 
