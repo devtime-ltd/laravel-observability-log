@@ -1,8 +1,10 @@
 # Laravel Observability Log
 
-A set of sensors that emit structured events through Laravel log channels. Whatever log driver you use (stack, Axiom, Better Stack, Papertrail, stderr) doubles as your observability pipeline.
+A set of sensors that emit structured entries through Laravel log channels. Whatever log driver you use (stack, Axiom, Better Stack, Papertrail, stderr) doubles as your observability pipeline.
 
 Ships seven sensors today (`RequestSensor`, `ExceptionSensor`, `JobSensor`, `CommandSensor`, `ScheduledTaskSensor`, `OutgoingHttpSensor`, `ClientSensor`), with more on the [roadmap](#roadmap).
+
+On top of the sensors, each off until switched on: [trace context](#trace-context) made by the package, a [field list](#field-list) that pins what an entry may carry, [OpenTelemetry names](#opentelemetry-names), and [your own lines and alerts](#your-own-lines-and-alerts) through the same pipeline. The conventions behind them are written down in [docs/convention.md](docs/convention.md).
 
 ## Design philosophy
 
@@ -233,7 +235,7 @@ RequestSensor::message(fn ($request, $response) => $request->is('api/*') ? 'api.
 
 ### Trace format
 
-By default `trace` is a multi-line string from `getTraceAsString()`: every frame present, argument values replaced by their types.
+By default `trace` is a multi-line string in the form of `getTraceAsString()`, built without arguments: every frame present, never an argument value, whatever `zend.exception_ignore_args` is set to.
 
 Config controls:
 
@@ -250,6 +252,58 @@ Config controls:
 `trace_args` requires `zend.exception_ignore_args=Off` in `php.ini`; PHP strips arg values from `Throwable::getTrace()` when it is `On` (the PHP 7.4+ default).
 
 When `trace_string_max_bytes` is hit, the string is cut at the last frame boundary and a `... [truncated at N bytes]` marker is appended. When `trace_args_max_frames` is hit, a `['truncated' => 'after N frames']` marker is appended to the array.
+
+### Trace arguments
+
+With `trace_args` on, each argument is cut down before it is written:
+
+```php
+'exceptions' => [
+    'trace_args' => true,
+    'trace_arg_names' => false,         // true: key arguments by parameter name
+    'trace_arg_max_bytes' => 200,       // null or 0 to disable
+],
+```
+
+- **Strings** longer than `trace_arg_max_bytes` are cut and end in `... [truncated at N bytes]`. The `fields.never.values` patterns are checked against the whole string first, so a secret cannot escape them by being cut in half. A long string a pattern fails to read (invalid UTF-8 under a `/u` pattern, for example) is replaced by its length.
+- **Arrays** keep their first 10 items and three levels; the rest is counted (`['truncated' => '15 more items']`, `[array of 4]`). A call keeps its first 50 arguments. These limits are fixed.
+- **Objects** are shown as their class name, and an Eloquent model as `{model, id}`.
+- **Arguments marked `#[\SensitiveParameter]`** are written as `[redacted]`.
+
+PHP reports arguments by position. Turn `trace_arg_names` on to key them by parameter name, so `fields.never.fields` can remove `password` from a call. Variadic and extra arguments keep their position, as does any argument whose name cannot be found, so the deny list cannot match those by name. A closure's arguments are named only when another frame in the trace was given that closure.
+
+Under the `strict` preset with `fields.enforce` on, the sensor writes the trace without arguments whatever `trace_args` says, and `fields.add` cannot bring them back.
+
+### Fingerprint
+
+Set `exceptions.fingerprint` to add a `fingerprint` field for grouping: 16 lowercase hex characters from the exception class, and the file and function it came from. That place is the first frame in the application's own code, leaving out `vendor/`, compiled Blade views, `artisan` and `public/index.php`; when there is none, it is where the exception was thrown. The path is taken relative to the application's base path and the line number is not used, so the value is the same on every server and holds when code above it moves. Two throws of one class from the same function share a fingerprint. So do throws from different closures in one class (or, outside a class, one file) before PHP 8.4, which is when a closure's name began to say which function declared it; that also means a fingerprint inside a closure changes once on the move to 8.4.
+
+### Query bindings
+
+A failed query's exception message holds the bound values, so a name or an email address being saved reaches `message`. Laravel 12 always does this; Laravel 13 does unless the connection sets `mask_bindings_in_exception_messages`, where the installed release has that option. Set `exceptions.mask_query_bindings` to write the message with the placeholders left in:
+
+```text
+SQLSTATE[HY000]: ... (Connection: mysql, ..., SQL: insert into members (name, email) values (?, ?))
+```
+
+It is always on while `fields.enforce` is on. The same setting covers `exception.message` on `job.attempt` and `schedule.task`, for a query that fails inside a job or a scheduled task. It covers exceptions in `previous`, and an exception that repeats the query's message, as Laravel's deadlock and view exceptions do.
+
+It cannot remove everything:
+
+- The database driver's own message is kept, and can quote a value (`Duplicate entry 'alice@example.com' for key 'users_email'`).
+- A value written into the SQL itself, instead of bound, stays.
+- Laravel's own log line and any other reporter use the exception's original message, as do `using` and `extend` hooks that read it from the exception.
+- With `trace_args` on, the bindings are also arguments of the database frames in `trace`.
+
+### Report order
+
+By default the sensor runs after the application's own report callbacks, so one that returns `false` (`$exceptions->report(fn (NoisyException $e) => false)`, or Laravel Cloud's error tracking with its default settings) stops the entry. Set `exceptions.report_first` to run ahead of them instead:
+
+```env
+OBSERVABILITY_LOG_EXCEPTIONS_REPORT_FIRST=true
+```
+
+The handler's `dontReport` list and exceptions with their own `report()` method are respected either way.
 
 ### Ignore list
 
@@ -366,7 +420,7 @@ JobSensor::extend(function ($event, array $entry) {
 });
 
 // Replace the default entry. $measurements is empty for JobQueued and
-// includes duration_ms / memory_peak_mb / db_* for attempt events.
+// includes duration_ms / memory_peak_mb / db_* for attempt entries.
 JobSensor::using(function ($event, array $measurements) {
     if ($event instanceof JobQueued) {
         return [
@@ -621,7 +675,7 @@ Then add the agent to your layout:
 </head>
 ```
 
-The directive inlines a ~1.5 KB (gzipped) script and the config it needs. It exposes `window.observability` (`track`, `pageview`, `flush`, `captureError`) so a page with no build step can emit events:
+The directive inlines a ~1.5 KB (gzipped) script and the config it needs. It exposes `window.observability` (`track`, `pageview`, `flush`, `captureError`) so a page with no build step can send entries:
 
 ```html
 <button onclick="observability.track('copy', { field: 'countryCode' })">Copy</button>
@@ -832,6 +886,8 @@ The sensor tries three sources in order:
 
 When nothing resolves, the `trace_id` field is omitted.
 
+With [`trace.mint`](#trace-context) on, the package makes the id itself and this option is not read.
+
 Resolved ids are capped at `observability-log.trace_id_max_length` bytes (default 128). Set to `null` or `0` to disable.
 
 ## Global fields via Context
@@ -846,6 +902,307 @@ Context::add('release_id', config('app.release_id'));
 
 Every `http.request`, `job.attempt`, `console.command`, and `schedule.task` then carries `release_id`. Useful for deploy-line overlays (`min(_time) where release_id = X`), tenant tagging, environment markers, and similar. `Context` propagates through queue serialization, so jobs dispatched from a request keep the same value.
 
+## Trace context
+
+Off by default. With `trace.mint` on, the package makes the ids itself instead of reading one from a header:
+
+```php
+'trace' => [
+    'mint' => true,
+    'accept' => [],                       // ['traceparent'] to continue a trace from outside
+    'propagate_to' => ['api.example.com'], // outgoing hosts sent a traceparent header
+    'response_header' => 'X-Trace-Id',     // echo the trace id to the client
+],
+```
+
+- **Ids follow W3C Trace Context.** `trace_id` is 32 lowercase hex characters (a random UUID v4 without hyphens) and `span_id` is 16.
+- **A trace starts** with each HTTP request, Artisan command and scheduled task. Queued jobs continue the trace of whatever dispatched them; a job that arrives with no trace starts one.
+- **Unit entries** (`http.request`, `console.command`, `schedule.task`, `job.attempt`, `http.outgoing`) carry their own `span_id`, a `parent_span_id` unless they are the root, and `started_at`. A job attempt's parent is the unit that dispatched it; an outgoing call's parent is the unit it was made in.
+- **Point entries** (`error.exception`, `job.queued`, `client.*` and your own lines) carry the `trace_id` and `span_id` of the unit they happened in.
+- **The trace id is kept in Laravel Context** under `trace_id`, so a hand-written `Log::` line carries it too.
+- **An id from outside is ignored.** While `mint` is on, the [`trace_id`](#trace-id) header list is not read. A `traceparent` request header is continued only when `accept` lists it.
+- **`traceparent` is sent only to hosts in `propagate_to`** (an exact host, or `*.example.com` for subdomains; a port, when given, must match), and never replaces one the application set itself.
+- **Work after the response keeps the request's trace:** terminating callbacks, `afterResponse()` jobs and `defer()` still carry it. The next request, job, command or task in the same process starts clean.
+
+`ObservabilityLog::traceId()` returns the current trace id, for showing a reference on an error page.
+
+An application that puts its own `trace_id` into Laravel Context (a middleware that seeds a UUID, say) should remove that when it switches `mint` on. The package owns the key from then on, and an id in any other form written there is not used.
+
+Each scheduled task gets a fresh trace, including `Schedule::call` closures that share one `schedule:run` process.
+
+### Showing the trace id when something fails
+
+Support usually receives a screenshot, which does not show a response header, so put the trace id where the person can see it. Both recipes need `trace.mint` on and `RequestSensor` registered.
+
+For JSON replies, add it to the body in `bootstrap/app.php`:
+
+```php
+use DevtimeLtd\LaravelObservabilityLog\ObservabilityLog;
+use Illuminate\Foundation\Configuration\Exceptions;
+use Illuminate\Http\JsonResponse;
+use Symfony\Component\HttpFoundation\Response;
+
+->withExceptions(function (Exceptions $exceptions) {
+    $exceptions->respond(function (Response $response) {
+        $traceId = ObservabilityLog::traceId();
+
+        if ($traceId !== null && $response instanceof JsonResponse) {
+            $response->setData([...(array) $response->getData(true), 'trace_id' => $traceId]);
+        }
+
+        return $response;
+    });
+})
+```
+
+This covers every exception rendered as JSON, validation errors included. Laravel keeps one `respond` callback, so if the application already has one, add this to it. The application's own screens then show `trace_id` beside their error message.
+
+For an error page, add it to the view, for example `resources/views/errors/500.blade.php`:
+
+```blade
+@if ($traceId = \DevtimeLtd\LaravelObservabilityLog\ObservabilityLog::traceId())
+    <p>Reference: <code>{{ $traceId }}</code></p>
+@endif
+```
+
+With `app.debug` on, Laravel shows its debug page for an unhandled exception instead of this view.
+
+### Different hosts for the app and its API
+
+When a page calls an API on another origin, the browser applies the API's CORS settings to the trace headers as well. In the API's `config/cors.php`:
+
+```php
+'allowed_headers' => ['Content-Type', 'Authorization', 'traceparent'], // for the browser to send it
+'exposed_headers' => ['X-Trace-Id'],                                   // for the client to read it
+```
+
+- **`allowed_headers`** must include `traceparent` if the client sends one. Laravel's default of `['*']` already allows it; a list that names headers has to name this one too. The API continues the trace only when `trace.accept` lists `traceparent`.
+- **`exposed_headers`** must include the name set in `trace.response_header`. Laravel's default is empty, so without this the header arrives but the client's code cannot read it.
+
+The package's own client ingest route needs none of this: the browser script that `@observabilityClient` renders posts to the host that served the page, and carries the trace id in the body.
+
+## Field list
+
+Off by default. With `fields.enforce` on, an entry keeps only the fields listed for its message. Everything else is dropped: the sensor's own fields, whatever a hook added, and whatever Laravel's Context appended.
+
+```php
+'fields' => [
+    'enforce' => true,
+    'preset' => 'strict',
+    'lines' => [
+        'orders.export.finished' => ['export_id', 'row_count'],
+    ],
+    'always' => [],
+    'unlisted' => env('OBSERVABILITY_LOG_FIELDS_UNLISTED', 'drop'),
+    'shapes' => [
+        'export_id' => '/\Aexport_[0-9a-z]{26}\z/',
+    ],
+    'never' => [
+        'fields' => ['email', 'password'],
+        'values' => ['/[^@\s]+@[^@\s]+\.[a-z]{2,}/i'],
+    ],
+],
+```
+
+- **`preset`** supplies the lists for the package's own entries.
+  - `standard` is what the sensors emit by default, without URLs and paths, headers, route parameters, exception context and trace arguments. It keeps the route name and pattern. Add a URL back for one line with `'add' => ['http.request' => ['url', 'path']]`.
+  - `strict` is for applications where a log line must not point at a person or carry free text: no user id, IP, user agent, referrer, URL, path, query string, redirect target, exception message or slow query SQL. It keeps the route name and pattern, status, timings, counters, the exception class, file, line and stack.
+- **`lines`** lists the fields for your own messages, and replaces the preset's list for a message it names. A nested field is written with a dot (`exception.class`). An integer key is an index and is left out of the path, in every rule and whether or not the array is a list: `clubs.id` reaches `['clubs' => [3 => ['id' => ...]]]`. PHP turns a numeric string key such as `'3'` into an integer, so it counts as one too.
+- **`add`** names extra fields for a message on top of whatever list it already has, so a field a hook adds to `http.request` can be kept without restating the preset's list.
+- **A key in `lines` or `add` may be a pattern** with `*`, for a hand-written message that carries a value (`'Payment refused: *'`). An exact key wins over a pattern, and the longest matching pattern wins over a shorter one.
+- **A message with no list** keeps only the fields allowed on every entry: the trace, identity and service fields, `alert`, and whatever `always` adds.
+- **`shapes`** gives a field a pattern its value must match; a value that does not is treated as unlisted. It applies whether or not `enforce` is on.
+- **`never`** is a deny list on top, also applied whether or not `enforce` is on: field names that must not appear at any depth, and patterns no string value or array key may match.
+- **`unlisted`** is `drop`, or `throw` to fail a test. Set `OBSERVABILITY_LOG_FIELDS_UNLISTED=throw` in `phpunit.xml` and a stray field throws `UnlistedField` (or `ForbiddenField` for a `never` hit) from the code that wrote the line. Fields the package itself emits but the preset leaves out are dropped quietly in both modes.
+
+### Deny lists
+
+`never` works with or without `enforce`, so an application that does not use the field list can still keep things out of its lines:
+
+```php
+'never' => [
+    'use' => [
+        \DevtimeLtd\LaravelObservabilityLog\Deny\CommonSecrets::class,
+    ],
+    'fields' => ['email'],
+    'values' => [],
+    'query_parameters' => ['invite'],
+    'lines' => [
+        'http.request' => ['query_string'],
+        'job.*' => ['connection'],
+    ],
+],
+```
+
+- **`fields`** and **`values`** apply to every line. An invalid pattern throws `InvalidDenyList` when the application boots, whichever mode `unlisted` is in. A valid one that cannot be run against a particular value counts as a hit for that value. Captured headers, trace ids and browser fields are checked before their byte limits cut them. A field that reads exactly `[redacted]` is not a hit by name, so captured headers such as `cookie` stay as they are. Names ignore case and read `-` as `_`, so `api_key` also covers `API-Key`. A name covers everything beneath it, whether written nested or with dots: `member` drops `['member' => ['name' => ...]]` and `member.name`. Patterns are checked against array keys too. Under `naming = otel`, `exception` covers every field an exception is flattened into, on `error.exception` lines as well.
+- **`lines`** drops fields from one kind of line only. The key is the line's name (`http.request`, `job.attempt`, or one of your own) and may use `*`. Every key that matches applies. Field names match as they do in `fields`, under either naming.
+- **`query_parameters`** keeps the parameter and replaces its value with `[redacted]`, in the fields `url`, `url.full`, `query_string`, `url.query`, `referer`, `referrer`, `redirect_to`, `from`, `to` and `source`, and in addresses quoted in the text of `message`, `exception.message`, `error_message` and `stack`. These are matched by field name at any depth. No other field is read for addresses. Names ignore case, and `token` also covers `token[]` and `user[token]`. Blanking is not a violation, so it never throws.
+- **`use`** lists classes that supply all four, added to your own entries. A class that does not exist or does not implement `Deny\DenyList` throws `InvalidDenyList` when the application boots.
+
+Every setting except `lines` is an array of non-empty strings, whatever its keys, and `lines` maps a line's name to such an array. Anything else, in the config or returned by a class, throws `InvalidDenyList` when the application boots.
+
+While any of these is set and the field list is not enforced on a line, an exception object in its context is written as an array the rules can read: its class, message, code, file and line, a `trace` of `file:line` strings with no arguments, and the `previous` chain in the same form. `exceptions.trace_args_max_frames` and `exceptions.previous_max_depth` cap them. Where the field list is enforced, an exception object is dropped.
+
+`CommonSecrets` covers the usual names for passwords, tokens, keys and cookies, value patterns for bearer tokens, private keys, JSON Web Tokens and well-known key prefixes, and the query parameters that carry them. Names match whole: `token` is dropped and `token_count` is kept. Extend it to add your own:
+
+```php
+use DevtimeLtd\LaravelObservabilityLog\Deny\CommonSecrets;
+
+class ClubSecrets extends CommonSecrets
+{
+    public function fields(): array
+    {
+        return [...parent::fields(), 'due_date'];
+    }
+
+    public function lines(): array
+    {
+        return ['http.request' => ['query_string']];
+    }
+}
+```
+
+Each class is read once per process. `Deny\DenyRules::flush()` forgets what was read, for a test or a long-running worker.
+
+### Scope and reach
+
+**`scope`** decides what the list reaches. `channel`, the default, holds every record on the channel to it. `package` leaves a record alone when its message has no list at all, so an application can adopt the list for the package's entries first and bring its hand-written lines in one at a time; `never` and `shapes` still apply to every record.
+
+Under the default scope the list is enforced on the channel, not only on the package's own entries: every record written to a channel the package writes to is held to it, so a hand-written `Log::` call there keeps only its listed fields. To hold another channel to the same list, tap it in `config/logging.php`:
+
+```php
+'tap' => [\DevtimeLtd\LaravelObservabilityLog\Support\EnforceFieldList::class],
+```
+
+Values are checked as they will be written: dates as RFC 3339 strings, an Eloquent model as its class and key, arrayable and JSON-serialisable objects as arrays, any other object as its class name. An array more than 16 levels down, or one that contains itself, is written as `[nested too deeply]`. While trace ids are minted, a `trace_id` or `span_id` that is not in the W3C form is dropped, and `alert` is kept only when it is `true`.
+
+A handler that cannot take Monolog processors cannot be held to the list; under `unlisted = throw` it raises `UnguardedHandler` so a test reveals it.
+
+Two things the list cannot reach: a record's message text (Laravel's own exception log line uses the exception message, so keep the package's channel separate from the default one when messages must not ship), and anything a formatter adds while writing, such as Laravel Cloud's `cloud_request_id`.
+
+With `enforce` on or `naming` set to `otel`, `http.request` entries also carry `route_pattern`: the matched route's URI template (`/users/{user}`), null for a fallback route.
+
+## Identity slots
+
+Off by default. Two optional ids the application supplies, each checked against a pattern:
+
+```php
+'identity' => [
+    'session_id' => '/\Asession_[0-9a-z]{26}\z/',
+    'pseudonym_id' => '/\Apseudonym_[0-9a-z]{26}\z/',
+],
+```
+
+```php
+use DevtimeLtd\LaravelObservabilityLog\ObservabilityLog;
+
+ObservabilityLog::identify(sessionId: $sessionId, pseudonymId: $pseudonymId);
+ObservabilityLog::forgetIdentity();
+```
+
+The values are kept in Laravel Context, so queued jobs inherit them, and are stamped on every entry as `session_id` and `pseudonym_id`. A value that does not match its pattern is never stored or logged. The package makes neither id: what a session is, and how a pseudonym maps to a person, belong to the application.
+
+`session_id` means one visit or one app launch: a random id the application makes up for the purpose. It is never Laravel's session id, which is a credential that lets whoever holds it act as the visitor. While the slot is on, the package refuses the current Laravel session's id like any other invalid value, whether it is passed to `identify()` or is already on a line. An invalid value found in Context is forgotten when the package writes a line, left out of job payloads, and removed from every line on the channels the package writes to.
+
+What this cannot catch: the check compares a value with the session of the current request. A queue worker or a command has no session to compare with, so there only the pattern applies. The same goes for a request whose session has not started, and for the id a session had before it was regenerated. Laravel's session ids are 40 letters and digits, so give the slot a pattern they cannot match, such as the `session_` prefix above.
+
+## OpenTelemetry names
+
+`naming` is `legacy` by default, which keeps the field names documented above. Set it to `otel` to rename the fields that have an [OpenTelemetry semantic convention](https://opentelemetry.io/docs/specs/semconv/) name:
+
+| Entry | Legacy | `otel` |
+|---|---|---|
+| `http.request`, `http.outgoing` | `method`, `status` | `http.request.method`, `http.response.status_code` |
+| | `url`, `scheme`, `path`, `query_string` | `url.full`, `url.scheme`, `url.path`, `url.query` |
+| | `host`, `response_size` | `server.address`, `http.response.body.size` |
+| `http.request` | `route_pattern`, `route` | `http.route`, `laravel.route.name` |
+| | `ip`, `user_agent`, `user_id` | `client.address`, `user_agent.original`, `user.id` |
+| `error.exception` | `class`, `message`, `trace` (string form) | `exception.type`, `exception.message`, `exception.stacktrace` |
+| | `code` | `laravel.exception.code` (the package's own; OpenTelemetry has no name for it) |
+| | `file`, `line` | `code.file.path`, `code.line.number` |
+| `job.attempt`, `schedule.task`, `http.outgoing` | nested `exception.class`, `.message`, `.file`, `.line` | the same flat names as `error.exception` |
+
+`url.path` is written with its leading slash. Keys are flat strings containing dots, as OpenTelemetry attributes are. Fields with no stable convention name keep their own (`duration_ms`, the job, command, schedule and client fields, `session_id`, `pseudonym_id`). Hooks (`using`, `extend`) always see the legacy names; the rename happens after them. Presets and `fields.lines` can be written in either naming.
+
+**Where the package stands against OpenTelemetry.** The aim is to converge on OpenTelemetry's log format, a step at a time. Today the package uses W3C Trace Context for its ids and, under this setting, OpenTelemetry's attribute names. It does not yet write OpenTelemetry's log record or speak OTLP, so an OpenTelemetry backend cannot ingest its entries as they are. OTLP export is the next step.
+
+Under either naming, `service.name`, `service.version` and `deployment.environment.name` are stamped on every entry when set:
+
+```env
+OBSERVABILITY_LOG_SERVICE_NAME=shop-api
+OBSERVABILITY_LOG_SERVICE_VERSION=3f2a91c
+OBSERVABILITY_LOG_SERVICE_ENVIRONMENT=production
+```
+
+## Your own lines and alerts
+
+`ObservabilityLog::emit()` writes an entry of your own through the same pipeline as the sensors, on the top-level channel: trace and identity ids, service fields, naming and the field list all apply.
+
+```php
+ObservabilityLog::emit('orders.export.finished', ['export_id' => $id, 'row_count' => $rows]);
+ObservabilityLog::emit('orders.export.slow', ['export_id' => $id], 'warning');
+```
+
+An alert is an entry with a registered name, written at its own level and marked `alert: true`, so a monitor can match on the name or the mark instead of free text:
+
+```php
+'alerts' => [
+    'level' => 'error',
+    'names' => [
+        'payments.webhook.rejected' => ['provider', 'count'],
+    ],
+],
+```
+
+```php
+ObservabilityLog::alert('payments.webhook.rejected', ['provider' => 'stripe', 'count' => 3]);
+```
+
+Fields outside a name's list are dropped, whether or not the field list is enforced. An unregistered name is still written, with no fields, because losing an alert is worse than a bare one. Under `unlisted = throw` both cases throw instead, so a test catches them.
+
+Neither call throws into the application in production. `php artisan observability:test-alert` writes the built-in `alert.test`, for proving the path from the application to whoever is notified.
+
+## Testing your application's lines
+
+`ObservabilityLog::fake()` swaps the log channel for a recorder, so your own tests can assert on what the package would have written:
+
+```php
+use DevtimeLtd\LaravelObservabilityLog\ObservabilityLog;
+
+ObservabilityLog::fake();
+
+$this->post('/exports')->assertCreated();
+
+ObservabilityLog::assertLogged('orders.export.finished', fn (array $entry) => $entry['row_count'] === 3);
+ObservabilityLog::assertNotAlerted('payments.webhook.rejected');
+```
+
+| Method | Passes when |
+|---|---|
+| `assertLogged($line, $where = null)` | the line was written |
+| `assertNotLogged($line, $where = null)` | it was not |
+| `assertNothingLogged()` | no line was written at all |
+| `assertLoggedTimes($line, $times)` | the line was written exactly that many times |
+| `assertAlerted($name, $where = null)` | the name was written and marked `alert: true` |
+| `assertNotAlerted($name)` | no such alert was written |
+| `logged($line = null)` | returns the captured entries, for one line or for all of them in order |
+
+The optional callable receives the entry array and returns whether it matches. `fake()` also returns the recorder, which has the same methods.
+
+Lines from every sensor are captured along with your own, each as it stands after the trace and identity ids, field names, field list and deny list have been applied. Under `unlisted = throw` a violation still throws, including one caused by a field in Laravel's Context. Context fields themselves are not part of the captured entry, because a log channel adds them beside it.
+
+No channel needs to be configured: the fake switches the top-level one on for the test. A sensor whose own `channel` is `null` stays off, and so does the client sensor unless it has a channel. Call `fake()` before the code under test, and after any change the test makes to the package's `channel` settings.
+
+The recorder and the settings it changes live on the application instance. Laravel's base test case builds a new application for every test, so nothing carries over and there is nothing to undo. Calling `fake()` again within a test starts with an empty recorder.
+
+## Heartbeat
+
+```php
+Schedule::command('observability:heartbeat --queue')->everyMinute();
+```
+
+Each run writes `scheduler.heartbeat`. With `--queue` it also dispatches a small job that writes `queue.heartbeat` with `wait_ms`, the time the job waited. A monitor that alerts when no heartbeat has arrived for a few minutes notices a stopped scheduler, a stopped worker, or entries no longer reaching the store. Add `observability:heartbeat` to `commands.ignore` unless you also want a `console.command` entry each minute.
+
 ## Octane, RoadRunner, Swoole
 
 Tested with repeated-request scenarios in `tests/IntegrationTest.php`. No extra setup required:
@@ -858,7 +1215,7 @@ Tested with repeated-request scenarios in `tests/IntegrationTest.php`. No extra 
 
 ## Roadmap
 
-Each row shows the event name emitted on the configured log channel.
+Each row shows the entry name emitted on the configured log channel.
 
 - [x] `RequestSensor` (`http.request`), incoming HTTP requests
 - [x] `ExceptionSensor` (`error.exception`), exceptions reported via Laravel's exception handler
