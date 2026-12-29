@@ -69,7 +69,7 @@ class FieldList
     ];
 
     /** @var list<string> */
-    private const URL_FIELDS = ['url', 'url.full', 'referer', 'referrer', 'redirect_to', 'from', 'to', 'source'];
+    private const URL_FIELDS = ['url', 'url.full', 'referer', 'referrer', 'redirect_to', 'from', 'to', 'source', 'screen'];
 
     /** @var list<string> */
     private const QUERY_FIELDS = ['query_string', 'url.query'];

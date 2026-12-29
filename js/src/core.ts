@@ -11,6 +11,8 @@ export interface Config {
     trace_id?: string | null;
     /** Server's body cap. A batch over it is split rather than rejected whole. */
     max_bytes?: number;
+    /** Most errors one running page sends, 10 unless set. Later ones are dropped without a request. */
+    max_errors?: number;
 }
 
 type Entry = Record<string, unknown> & { kind: Kind };
@@ -24,10 +26,13 @@ const VITAL_THRESHOLDS: Record<string, [number, number]> = {
 };
 
 let config: Config | null = null;
+let beacon = false;
 let queue: Entry[] = [];
 let reported: Record<string, boolean> = {};
 let pageId = "";
 let lastUrl = "";
+let errorCount = 0;
+let lastError = "";
 
 const collects = (kind: Kind): boolean =>
     !!config && (!config.collect || config.collect.some((k) => k === kind || (k === "event" && kind === "action")));
@@ -93,14 +98,15 @@ function send(entries: Entry[]): void {
 
 function transmit(body: string, blob: Blob | null): void {
     try {
-        if (navigator.sendBeacon && blob) {
+        if (beacon && navigator.sendBeacon && blob) {
             if (navigator.sendBeacon(config!.endpoint, blob)) return;
         }
 
         void fetch(config!.endpoint, {
             method: "POST",
             body,
-            headers: { "Content-Type": "application/json" },
+            // text/plain keeps a cross-origin send a simple request, with no preflight.
+            headers: { "Content-Type": beacon ? "application/json" : "text/plain;charset=UTF-8" },
             keepalive: true,
             credentials: "omit",
         }).catch(() => {});
@@ -129,19 +135,35 @@ export function pageview(url?: string): void {
 }
 
 function reportError(fields: Record<string, unknown>): void {
+    if (!collects("error") || errorCount >= (config!.max_errors ?? 10)) return;
+
+    const stack = String(fields.stack ?? "");
+    // Chrome's first line repeats the message, so the first frame is what tells two errors apart.
+    const frame = /^\s*at .*|^.*@.*:\d+$/m.exec(stack)?.[0] ?? stack.split("\n")[0];
+    const key = [fields.type, fields.message, frame, fields.source, fields.line, fields.col].join("\n");
+
+    if (key === lastError) return;
+
+    lastError = key;
+    errorCount++;
+
     enqueue({ kind: "error", ...fields }, true);
+}
+
+const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+
+/** Anything can be thrown, and reading it can throw in turn. */
+function describe(error: any, fallback: string): { message: string; type?: string; stack?: string } {
+    try {
+        return { message: String(error?.message ?? error ?? fallback), type: text(error?.name), stack: text(error?.stack) };
+    } catch {
+        return { message: fallback };
+    }
 }
 
 /** Report an error you caught yourself, from a boundary or a try/catch. */
 export function captureError(error: unknown, handled = true): void {
-    const e = error as { message?: string; name?: string; stack?: string } | null;
-
-    reportError({
-        message: String(e?.message ?? error ?? "Error"),
-        type: e?.name,
-        stack: e?.stack,
-        handled,
-    });
+    reportError({ ...describe(error, "Error"), handled });
 }
 
 /** Point subsequent entries at a new trace id, after an SPA visit. */
@@ -152,25 +174,19 @@ export function setTraceId(traceId: string | null): void {
 function watchErrors(): void {
     addEventListener("error", (e: ErrorEvent) => {
         reportError({
+            ...describe(e.error, ""),
             message: e.message,
-            type: e.error?.name,
             source: e.filename,
             line: e.lineno,
             col: e.colno,
-            stack: e.error?.stack,
             handled: false,
         });
     });
 
     addEventListener("unhandledrejection", (e: PromiseRejectionEvent) => {
-        const reason: any = e.reason;
+        const found = describe(e.reason, "Unhandled rejection");
 
-        reportError({
-            message: String(reason?.message ?? reason ?? "Unhandled rejection"),
-            type: reason?.name ?? "UnhandledRejection",
-            stack: reason?.stack,
-            handled: false,
-        });
+        reportError({ ...found, type: found.type ?? "UnhandledRejection", handled: false });
     });
 }
 
@@ -300,12 +316,24 @@ function runHidden(): void {
     flush();
 }
 
+// sendBeacon always sends credentials, so a cross-origin beacon fails CORS here.
+function sameOrigin(endpoint: string): boolean {
+    try {
+        return new URL(endpoint, location.href).origin === location.origin;
+    } catch {
+        return false;
+    }
+}
+
 export function init(options: Config | null | undefined): void {
     if (config || !options || !options.endpoint || typeof window === "undefined") return;
 
     config = options;
+    beacon = sameOrigin(options.endpoint);
     pageId = id();
     lastUrl = "";
+    errorCount = 0;
+    lastError = "";
     reported = {};
 
     if (collects("error")) watchErrors();
@@ -321,9 +349,12 @@ export function init(options: Config | null | undefined): void {
 /** Test seam: drop all state so a suite can init again. */
 export function reset(): void {
     config = null;
+    beacon = false;
     queue = [];
     reported = {};
     pending = [];
     hiddenHandlers = [];
     lastUrl = "";
+    errorCount = 0;
+    lastError = "";
 }

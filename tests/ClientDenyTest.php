@@ -51,6 +51,24 @@ it('drops a browser field whose secret the byte limit would have cut in half', f
     'page id' => fn () => [['kind' => 'error', 'message' => 'm', 'page_id' => straddling(64)], 'page_id'],
     'trace id' => fn () => [['kind' => 'error', 'message' => 'm', 'trace_id' => straddling(128)], 'trace_id'],
     'to' => fn () => [['kind' => 'pageview', 'to' => straddling(500)], 'to'],
+    'app version' => fn () => [['kind' => 'error', 'message' => 'm', 'app_version' => straddling(32)], 'app_version'],
+    'app build' => fn () => [['kind' => 'error', 'message' => 'm', 'app_build' => straddling(32)], 'app_build'],
+    'update id' => fn () => [['kind' => 'error', 'message' => 'm', 'update_id' => straddling(64)], 'update_id'],
+    'os version' => fn () => [['kind' => 'error', 'message' => 'm', 'os_version' => straddling(32)], 'os_version'],
+    'device model' => fn () => [['kind' => 'error', 'message' => 'm', 'device_model' => straddling(64)], 'device_model'],
+    'screen' => fn () => [['kind' => 'error', 'message' => 'm', 'screen' => straddling(120)], 'screen'],
+    'entry id' => fn () => [['kind' => 'error', 'message' => 'm', 'entry_id' => BROWSER_SECRET], 'entry_id'],
+]);
+
+it('blanks a listed query parameter in the screen, before and after its byte limit', function (string $screen, string $expected) {
+    config(['observability-log.fields.never.query_parameters' => ['token']]);
+
+    expect(browserLine(['kind' => 'error', 'message' => 'm', 'screen' => $screen])['screen'])->toBe($expected);
+})->with([
+    'a route' => ['/reset?token=abc&step=2', '/reset?token=[redacted]&step=2'],
+    'a deep link' => ['acme://reset?token=abc', 'acme://reset?token=[redacted]'],
+    'a long value' => ['/reset?token='.str_repeat('a', 200), '/reset?token=[redacted]'],
+    'a plain name' => ['Orders & returns', 'Orders & returns'],
 ]);
 
 it('drops both the url and its path', function () {

@@ -10,6 +10,11 @@ class BrowserStack
 
     private const SCRIPT = '/\.(?:[cm]?js|jsx|tsx?|vue|svelte)\z/i';
 
+    public static function isScript(string $address): bool
+    {
+        return preg_match(self::SCRIPT, preg_replace('/[?#].*\z/s', '', $address)) === 1;
+    }
+
     /**
      * The frames alone, each with its function and the file name, line and column. The message and anything else that is not a frame is left out.
      */

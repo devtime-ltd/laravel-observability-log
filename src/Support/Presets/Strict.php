@@ -14,7 +14,10 @@ class Strict
     public const NESTED_EXCEPTION = ['exception.class', 'exception.file', 'exception.line', 'exception.code'];
 
     /** @var list<string> */
-    public const CLIENT = ['kind', 'page_id', 'host', 'viewport'];
+    public const DEVICE = ['platform', 'app_version', 'app_build', 'update_id', 'os_version', 'entry_id', 'occurred_at'];
+
+    /** @var list<string> */
+    public const CLIENT = ['kind', 'page_id', 'host', 'viewport', ...self::DEVICE];
 
     /**
      * @return array<string, list<string>>
@@ -40,7 +43,7 @@ class Strict
                 ...self::NESTED_EXCEPTION, ...self::MEASUREMENTS,
             ],
             'http.outgoing' => ['method', 'host', 'status', 'response_size', 'duration_ms'],
-            'client.error' => [...self::CLIENT, 'error_type', 'line', 'col', 'stack', 'handled'],
+            'client.error' => [...self::CLIENT, 'error_type', 'line', 'col', 'stack', 'handled', 'error_class', 'fingerprint'],
             'client.vital' => [...self::CLIENT, 'vital', 'value', 'rating'],
             'client.action' => [...self::CLIENT, 'action'],
             'client.pageview' => [...self::CLIENT, 'nav_type'],
