@@ -6,11 +6,14 @@ use Closure;
 use DevtimeLtd\LaravelObservabilityLog\Concerns\EmitsEntries;
 use DevtimeLtd\LaravelObservabilityLog\Support\BrowserStack;
 use DevtimeLtd\LaravelObservabilityLog\Support\ClientAction;
+use DevtimeLtd\LaravelObservabilityLog\Support\ClientErrorClassifier;
 use DevtimeLtd\LaravelObservabilityLog\Support\FieldList;
+use DevtimeLtd\LaravelObservabilityLog\Support\Naming;
 use DevtimeLtd\LaravelObservabilityLog\Support\QueryMessage;
 use DevtimeLtd\LaravelObservabilityLog\Support\RequestContext;
 use DevtimeLtd\LaravelObservabilityLog\Support\TraceContext;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -30,6 +33,21 @@ class ClientSensor
     /** @var list<string> */
     public const NAV_TYPES = ['load', 'spa'];
 
+    /** @var list<string> */
+    public const PLATFORMS = ['web', 'ios', 'android'];
+
+    /** @var array<string, int> */
+    private const DEVICE_TEXT = [
+        'app_version' => 32,
+        'app_build' => 32,
+        'update_id' => 64,
+        'os_version' => 32,
+        'device_model' => 64,
+        'screen' => 120,
+    ];
+
+    private const CLOCK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
     protected const CONFIG_PATH = 'observability-log.client';
 
     private const TEXT_MAX = 500;
@@ -39,6 +57,12 @@ class ClientSensor
     private const VIEWPORT = '/\A\d+x\d+\z/';
 
     private const PAGE_ID = '/\A[A-Za-z0-9_-]{1,64}\z/';
+
+    private const VERSION = '/\A(?:v?\d[0-9A-Za-z.+_-]{0,31}|[0-9a-f]{7,32})\z/';
+
+    private const OCCURRED_AT = '/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\z/';
+
+    private const FINGERPRINT = '/\A[0-9a-f]{16}\z/';
 
     private const TRACE_ID = '/\A[A-Za-z0-9_-]{1,128}\z/';
 
@@ -106,7 +130,7 @@ class ClientSensor
     }
 
     /** One browser entry. Anything unrecognised is dropped in silence. */
-    public static function record(Request $request, mixed $raw): void
+    public static function record(Request $request, mixed $raw, mixed $sentAt = null): void
     {
         try {
             if (! self::enabled() || ! is_array($raw)) {
@@ -132,7 +156,7 @@ class ClientSensor
                 : null;
 
             if (! is_array($entry)) {
-                $entry = self::buildEntry($request, $kind, $raw);
+                $entry = self::buildEntry($request, $kind, $raw, $sentAt);
             }
 
             if ($entry === null) {
@@ -186,6 +210,15 @@ class ClientSensor
             'exception.type' => self::CLASS_NAME,
             'viewport' => self::VIEWPORT,
             'page_id' => self::PAGE_ID,
+            'platform' => '/\A(?:'.implode('|', self::PLATFORMS).')\z/',
+            'app_version' => self::VERSION,
+            'app_build' => self::VERSION,
+            'update_id' => self::PAGE_ID,
+            'os_version' => self::VERSION,
+            'entry_id' => self::PAGE_ID,
+            'occurred_at' => self::OCCURRED_AT,
+            'error_class' => '/\A(?:'.implode('|', ClientErrorClassifier::CLASSES).')\z/',
+            'fingerprint' => self::FINGERPRINT,
             'trace_id' => TraceContext::enabled() ? self::MINTED_TRACE_ID : self::TRACE_ID,
         ];
 
@@ -202,7 +235,7 @@ class ClientSensor
      * @param  array<mixed, mixed>  $raw
      * @return array<string, mixed>|null
      */
-    private static function buildEntry(Request $request, string $kind, array $raw): ?array
+    private static function buildEntry(Request $request, string $kind, array $raw, mixed $sentAt = null): ?array
     {
         $details = match ($kind) {
             'error' => self::errorFields($raw),
@@ -231,7 +264,121 @@ class ClientSensor
             'viewport' => self::viewport($raw['viewport'] ?? null),
             'user_agent' => $request->userAgent(),
             'ip' => self::clientIp($request),
-        ], $details);
+        ], $details, self::deviceFields($raw, $sentAt));
+    }
+
+    /**
+     * @param  array<mixed, mixed>  $raw
+     * @return array<string, string>
+     */
+    private static function deviceFields(array $raw, mixed $sentAt): array
+    {
+        $fields = [];
+
+        $platform = $raw['platform'] ?? null;
+
+        if (is_string($platform) && in_array($platform, self::PLATFORMS, true)) {
+            $fields['platform'] = $platform;
+        }
+
+        foreach (self::DEVICE_TEXT as $key => $max) {
+            $value = self::plainText($raw[$key] ?? null, $max, $key);
+
+            if ($value !== null) {
+                $fields[$key] = $value;
+            }
+        }
+
+        $entryId = $raw['entry_id'] ?? null;
+
+        if (is_string($entryId) && preg_match(self::PAGE_ID, $entryId) === 1) {
+            $fields['entry_id'] = $entryId;
+        }
+
+        $occurredAt = self::occurredAt($raw['occurred_at'] ?? null, $sentAt);
+
+        if ($occurredAt !== null) {
+            $fields['occurred_at'] = $occurredAt;
+        }
+
+        return $fields;
+    }
+
+    private static function plainText(mixed $value, int $max, string $field): ?string
+    {
+        if (! is_string($value) && ! is_int($value)) {
+            return null;
+        }
+
+        $stripped = preg_replace('/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u', '', (string) $value);
+
+        return is_string($stripped) ? self::text($stripped, $max, $field) : null;
+    }
+
+    private static function occurredAt(mixed $occurred, mixed $sent): ?string
+    {
+        $occurredMs = self::rfc3339Ms($occurred);
+
+        if ($occurredMs === null) {
+            return null;
+        }
+
+        $receivedMs = (int) Carbon::now()->getPreciseTimestamp(3);
+        $sentMs = self::rfc3339Ms($sent);
+
+        if ($sentMs !== null) {
+            $occurredMs = $receivedMs - ($sentMs - $occurredMs);
+        }
+
+        if (abs($occurredMs - $receivedMs) > self::CLOCK_WINDOW_MS) {
+            return null;
+        }
+
+        $seconds = intdiv($occurredMs, 1000);
+        $millis = $occurredMs % 1000;
+
+        if ($millis < 0) {
+            $seconds--;
+            $millis += 1000;
+        }
+
+        return gmdate('Y-m-d\TH:i:s', $seconds).sprintf('.%03dZ', $millis);
+    }
+
+    private static function rfc3339Ms(mixed $value): ?int
+    {
+        if (! is_string($value) || strlen($value) > 40) {
+            return null;
+        }
+
+        $pattern = '/\A(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:([Zz])|([+-])(\d{2}):(\d{2}))\z/';
+
+        if (! preg_match($pattern, $value, $m)) {
+            return null;
+        }
+
+        [, $year, $month, $day, $hour, $minute, $second] = array_map('intval', array_slice($m, 0, 7));
+
+        if (! checkdate($month, $day, $year) || $hour > 23 || $minute > 59 || $second > 59) {
+            return null;
+        }
+
+        $offset = 0;
+
+        if (($m[8] ?? '') === '') {
+            $offsetHours = (int) $m[10];
+            $offsetMinutes = (int) $m[11];
+
+            if ($offsetHours > 23 || $offsetMinutes > 59) {
+                return null;
+            }
+
+            $offset = ($m[9] === '-' ? -1 : 1) * ($offsetHours * 3600 + $offsetMinutes * 60);
+        }
+
+        $millis = (int) substr(str_pad($m[7] ?? '', 3, '0'), 0, 3);
+
+        return (gmmktime($hour, $minute, $second, $month, $day, $year) - $offset) * 1000 + $millis;
     }
 
     /**
@@ -246,7 +393,7 @@ class ClientSensor
             return null;
         }
 
-        return [
+        $fields = [
             'error_message' => $message,
             'error_type' => self::text($raw['type'] ?? null, 120),
             'source' => self::text($raw['source'] ?? null, field: 'source'),
@@ -255,6 +402,42 @@ class ClientSensor
             'stack' => self::text($raw['stack'] ?? null, self::intConfig('stack_max_bytes', 4096), 'stack'),
             'handled' => (bool) ($raw['handled'] ?? false),
         ];
+
+        if (! self::sensorConfig('classify_errors', false)) {
+            return $fields;
+        }
+
+        return $fields + ClientErrorClassifier::classify(
+            self::text($raw['message'] ?? null),
+            $fields['error_type'],
+            self::text($raw['source'] ?? null),
+            self::text($raw['stack'] ?? null, self::intConfig('stack_max_bytes', 4096)),
+            self::urlPart(self::text($raw['url'] ?? null), PHP_URL_HOST),
+            self::normaliseChannels(self::sensorConfig('first_party_hosts', [])),
+            messageKept: self::lineKeeps('error_message', $message),
+            typeKept: $fields['error_type'] !== null && self::lineKeeps('error_type', $fields['error_type']),
+            pageAddressKept: ! FieldList::strict(),
+        );
+    }
+
+    /** Whether a client.error line would carry this value. A message closure can name the line anything, so then no list is known to keep it. */
+    private static function lineKeeps(string $field, string $value): bool
+    {
+        if (self::$messageOverride instanceof Closure && FieldList::active()) {
+            return false;
+        }
+
+        if ($field === 'error_type' && FieldList::strict() && preg_match(self::CLASS_NAME, $value) !== 1) {
+            return false;
+        }
+
+        $entry = Naming::otel() ? Naming::rename('client.error', [$field => $value]) : [$field => $value];
+
+        try {
+            return FieldList::filter(self::messageFor('error', []), $entry, 'client.error') !== [];
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     /**

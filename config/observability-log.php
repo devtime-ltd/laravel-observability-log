@@ -387,8 +387,8 @@ return [
     | is the line's name and may use "*"; every key that matches applies.
     | "never.query_parameters" names query string parameters whose values
     | read "[redacted]" in url, query_string, referer, referrer,
-    | redirect_to, from, to and source, and in addresses quoted in
-    | message, error_message and stack, under either naming.
+    | redirect_to, from, to, source and screen, and in addresses quoted
+    | in message, error_message and stack, under either naming.
     | "never.use" lists classes that implement Deny\DenyList and supply
     | entries for all of these, added to the ones written here. Extend
     | Deny\CommonSecrets to add your own to the shipped list.
@@ -728,6 +728,12 @@ return [
 
         'middleware' => ['throttle:60,1'],
 
+        // Other origins whose pages may post here, as a list or a
+        // comma-separated string, exact ("https://app.example.com") or with
+        // one leading wildcard label ("https://*.example.com"). Empty
+        // checks no origin and sends no CORS headers.
+        'allowed_origins' => [],
+
         // Kinds accepted. Pageviews are off because a server-rendered
         // page already logs an "http.request"; turn them on for an SPA,
         // where client-side routing never reaches the server.
@@ -749,10 +755,23 @@ return [
         'max_body_bytes' => 8192,
         'max_entries' => 20,
 
+        // Most errors one running page sends. The browser drops the rest,
+        // and an error identical to the one it has just sent.
+        'max_errors' => 10,
+
         // Per-field caps applied to whatever the browser sent.
         'stack_max_bytes' => 4096,
         'max_props' => 10,
         'prop_max_length' => 200,
+
+        // Adds error_class (noise, chunk_load, network, third_party or
+        // app) and a fingerprint that stays the same across builds to
+        // each "client.error" entry.
+        'classify_errors' => false,
+
+        // Hosts besides the page's own whose scripts count as yours when
+        // classifying errors: exact, or '*.example.com' for subdomains.
+        'first_party_hosts' => [],
 
     ],
 

@@ -14,4 +14,8 @@
             <directory>tests/Collector</directory>
         </testsuite>
     </testsuites>
+    <php>
+        <ini name="memory_limit" value="512M"/>
+        <env name="APP_SERVICES_CACHE" value="/tmp/laravel-observability-log-services.php"/>
+    </php>
 </phpunit>

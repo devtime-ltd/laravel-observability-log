@@ -14,7 +14,10 @@ class Standard
     public const NESTED_EXCEPTION = ['exception.class', 'exception.message', 'exception.file', 'exception.line', 'exception.code'];
 
     /** @var list<string> */
-    public const CLIENT = ['kind', 'page_id', 'host', 'referrer', 'viewport', 'user_agent', 'ip'];
+    public const DEVICE = ['platform', 'app_version', 'app_build', 'update_id', 'os_version', 'device_model', 'screen', 'entry_id', 'occurred_at'];
+
+    /** @var list<string> */
+    public const CLIENT = ['kind', 'page_id', 'host', 'referrer', 'viewport', 'user_agent', 'ip', ...self::DEVICE];
 
     /** @var array<string, list<string>> */
     public const EXCLUDED = [
@@ -70,7 +73,7 @@ class Standard
                 'method', 'host', 'query_string', 'status', 'response_size', 'duration_ms',
                 ...self::NESTED_EXCEPTION,
             ],
-            'client.error' => [...self::CLIENT, 'error_message', 'error_type', 'source', 'line', 'col', 'stack', 'handled'],
+            'client.error' => [...self::CLIENT, 'error_message', 'error_type', 'source', 'line', 'col', 'stack', 'handled', 'error_class', 'fingerprint'],
             'client.vital' => [...self::CLIENT, 'vital', 'value', 'rating'],
             'client.action' => [...self::CLIENT, 'action', 'props'],
             'client.pageview' => [...self::CLIENT, 'from', 'to', 'nav_type'],
