@@ -104,6 +104,7 @@ On top of either, an application names what must never appear: field names, and 
 - A stack carries no argument values by default, and never under the strict preset. Where an application turns them on, long values are cut, objects are shown as their class, and an argument the code marks as sensitive is written as `[redacted]`.
 - `fingerprint`, when present, is 16 lowercase hex characters that group the same failure. It comes from the exception class, the file relative to the application's root and the function, and never from a line number.
 - On a browser line `fingerprint` has the same form but its own recipe: the error class, the error type, and the file and function of the first frame of the app's own code, or the message with its variable parts removed. The message goes in only where the line may carry it, since a hash of it can be checked against a guess. The two are compared only within one kind of line.
+- A browser stack may be mapped back to the original source before it is written and fingerprinted, with maps kept on the server and never published. `source_mapped` says whether it was. Nothing of the source code itself goes on a line.
 
 ## 7. Alerts
 
