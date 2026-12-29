@@ -797,6 +797,11 @@ The agent emits the first pageview itself on `init()`, then one per `pageview()`
 | `allowed_origins` | `[]` | Other origins whose pages may post here. See [Reporting to another host](#reporting-to-another-host). |
 | `classify_errors` | `false` | Adds `error_class` and `fingerprint`. See [Error class and fingerprint](#error-class-and-fingerprint). |
 | `first_party_hosts` | `[]` | Hosts besides the page's own whose scripts count as yours when classifying. |
+| `source_maps` | `null` | A directory of source maps, or a resolver class. See [Source maps](#source-maps). |
+| `source_map_max_bytes` | `16777216` | A source map over this is not read. |
+| `source_map_max_frames` | `20` | Most frames of one stack that are mapped. |
+| `source_map_builds_per_request` | `2` | Most lookups one request builds. `0` leaves them all to the command. |
+| `source_map_roots` | `[]` | What to take off the front of a source path. |
 
 Whatever it decides, the endpoint answers `204` with no body, so it cannot be used to probe what an app collects.
 
@@ -884,6 +889,63 @@ The fingerprint is a hash, so whoever can guess what went into it can check the 
 The class is worked out before the field list and the deny list run, so it is right even when the page's address, `source` or the stack is then dropped. Both fields have the same names whatever `naming` is set to. This `fingerprint` is separate from the one [`exceptions.fingerprint`](#fingerprint) adds to `error.exception`, which is made from the PHP exception class, file and function: the two are not comparable, so group by line name as well as fingerprint.
 
 Together they make "a new error of the app's own" and "one error hit from many pages" things a monitor can count.
+
+### Source maps
+
+Off by default. With `client.source_maps` set, each frame of an error's stack that is in one of your own scripts is mapped back to the original file, line, column and function, using a source map on the server's own disk. This happens before the error is classified, so `error_class` and `fingerprint` are made from the original file and function and hold when a build changes file names, lines and minified names.
+
+Keep the maps beside the release they were built with, so each deploy carries its own, and outside the public directory. The build should not publish them, nor leave a `sourceMappingURL` comment pointing at a public address (many build tools call this a hidden source map).
+
+For a build that writes its maps to one directory, name the directory, absolute or relative to `base_path()`:
+
+```php
+'client' => [
+    'source_maps' => 'storage/source-maps',
+],
+```
+
+The path of the script's address, without its host, query or fragment, is looked for under that directory with `.map` added: first in full, then with each leading segment removed in turn. For `https://app.example.com/build/assets/app-Ab12.js` that is `build/assets/app-Ab12.js.map`, `assets/app-Ab12.js.map` and `app-Ab12.js.map`, and the first that exists is used. Nothing outside the directory is read, through `..` or a symbolic link.
+
+For any other layout, name a class of your own:
+
+```php
+use DevtimeLtd\LaravelObservabilityLog\Contracts\SourceMapResolver;
+
+class ReleaseSourceMaps implements SourceMapResolver
+{
+    public function resolve(string $script, ?string $release): ?string
+    {
+        $name = basename((string) parse_url($script, PHP_URL_PATH));
+
+        return $release === null ? null : "/srv/maps/{$release}/{$name}.map";
+    }
+}
+```
+
+```php
+'source_maps' => App\Support\ReleaseSourceMaps::class,
+```
+
+It is given the script's address as the browser reported it and the `release` the entry was sent with, if it has one, and returns the absolute path of a map on local disk, or `null`. Both arguments come from the browser and may hold anything: `$release` is passed only when it is letters, digits, dots, hyphens, underscores and plus signs, starting with a letter or digit and at most 64 long, but the address is not checked. A path that is not a readable regular file counts as not found.
+
+A map is parsed once, into a lookup file under `storage/framework/cache/observability-log/source-maps`, and read from there afterwards. Build the lookups in a deploy step, so no request has to:
+
+```bash
+php artisan observability-log:source-maps
+php artisan observability-log:source-maps storage/source-maps   # with a resolver class
+```
+
+Run it after the maps are in their final place, where they will be read: a map that is copied or moved counts as a new one, while a change of its owner or permissions makes no difference. A map replaced in place by another with the same size and modification time is not noticed. The command also removes the lookups that neither it nor a request has used for 30 days.
+
+- Every `client.error` entry says in `source_mapped` whether any frame was mapped. A frame that could not be is left exactly as it arrived, and nothing that goes wrong here fails the request.
+- The function name is the original one when the frame below is mapped too and names it. A minified name that cannot be translated is left out, and one that does not look minified is kept.
+- `source`, `line` and `col` keep the position in the built file.
+- A relative source path is kept whole once its leading `./` and `../` are gone, as they only say where the map was: the `../../resources/js/pages/club/Show.tsx` of a standard Vite build is written `resources/js/pages/club/Show.tsx`. A `webpack://` or `webpack-internal://` address is relative too, once its namespace is gone. An absolute path (a leading slash, a `file://` address, a drive letter, a leading `@fs/`) names a place on the machine that built it, so it is cut to its last `node_modules` and what follows, or else to its directory and file name: `/Users/jane/app/src/a.ts` is written `src/a.ts`. The folder right under `Users` or `home` is an account name and is never kept, so `/Users/jane/a.ts` is written `a.ts`. A relative path whose first folder is one that machines use (`Users`, `home`, `root`, `var`, `private`, `tmp`, `opt`, `mnt`, `srv`, `usr`, `workspace`, `builds`, `github` or `runner`, in any case) counts as absolute. A path is percent-decoded once first. Schemes and hosts are always removed.
+- **An application whose build writes absolute paths should set `source_map_roots`** to the folder it is built in, such as `['/home/ci/app']`, to keep full paths and stable fingerprints. A root is taken off the front of a path, also of one that climbs to it (`../../../home/ci/app/src/a.ts`), and the rest is kept whole. The fingerprint is made from the path as it is written, so builds in different folders then give the same one. A path that climbs out to a folder not in that list, such as `../../jane/app/src/a.ts`, cannot be told from one of yours and is kept as `jane/app/src/a.ts` unless a root covers it.
+- The field list, the deny lists and the strict preset apply to mapped paths as to the addresses they replace. The source code in a map is never logged or stored.
+- A map over `source_map_max_bytes`, or one that needs more memory than PHP has left, is not read, and does not count as built. The first `source_map_max_frames` of your own frames are mapped.
+- One request builds at most `source_map_builds_per_request` lookups, over all the entries it posts, and none that another process is building. Frames left out by that are mapped once the lookup is there. With 0, only the command builds them.
+- Only version 3 maps with a flat `mappings` string are read. Indexed maps (with `sections`), maps whose tokens are out of order on a line, inline maps and maps at an address are not supported. The package never fetches a map or reads a `sourceMappingURL`.
 
 ### Customising the entry
 
